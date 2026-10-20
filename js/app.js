@@ -1,0 +1,1653 @@
+(function () {
+  "use strict";
+
+  // ---------- State ----------
+  var session = null;        // sesi screening yang sedang berjalan
+  var gazeData = [];         // sampel gaze mentah (termasuk sampel tanpa wajah, valid=0)
+  var currentStep = 1;       // tahap screening yang sedang tampil (1-4)
+  var calState = { done: 0, attempt: 1, running: false, phase: "idle", cancelValidation: null };
+  // Koreksi offset untuk stage_x/stage_y/AOI (gaze_x/gaze_y tetap mentah).
+  // valCorrection = hasil validasi awal; gazeCorrection = yang sedang dipakai
+  // (diganti hasil fiksasi bila fiksasi sebelum stimulus sah).
+  var valCorrection = { x: 0, y: 0, source: "tidak ada" };
+  var gazeCorrection = { x: 0, y: 0, source: "tidak ada" };
+  var headRef = null;        // pose kepala acuan dari sampel kalibrasi {cx, cy, iod} px kamera
+  var testState = { running: false, paused: false, start: 0, pausedAccum: 0, pauseStart: 0, videoDummySec: 50, tick: null, lastGaze: null, phase: "idle" };
+  var STORE_KEY = "atensio_history_v1";
+  var CLICKS_PER_POINT = 5;  // konvensi WebGazer: ~5 klik per titik kalibrasi
+  var gazer = (window.Atensio && window.Atensio.gazer) || null;
+
+  // Preferensi WebGazer (dibaca dari localStorage, diatur di Pengaturan).
+  // Titik gaze default MATI: anak cenderung mengikuti titik yang bergerak.
+  var wgPrefs = {
+    showVideo: readPref("atensio_wg_showvideo", true),
+    showDot: readPref("atensio_wg_showdot", false)
+  };
+  function readPref(key, def) {
+    try { var v = localStorage.getItem(key); return v === null ? def : v === "1"; }
+    catch (e) { return def; }
+  }
+  function writePref(key, val) {
+    try { localStorage.setItem(key, val ? "1" : "0"); } catch (e) {}
+  }
+
+  // ---------- Helpers ----------
+  function $(id) { return document.getElementById(id); }
+  function qsa(sel, el) { return Array.prototype.slice.call((el || document).querySelectorAll(sel)); }
+  function rnd(x) { return x != null && x !== "" && isFinite(x) ? Math.round(x) : ""; }
+
+  function loadHistory() {
+    try {
+      var raw = localStorage.getItem(STORE_KEY);
+      return raw ? JSON.parse(raw) : [];
+    } catch (e) { return []; }
+  }
+  function saveHistory(list) {
+    try { localStorage.setItem(STORE_KEY, JSON.stringify(list)); } catch (e) {}
+  }
+  var totalSessions = 0;
+  try { totalSessions = parseInt(localStorage.getItem("atensio_total") || "0", 10) || 0; } catch(e){}
+
+  function bumpTotal() {
+    totalSessions++;
+    try { localStorage.setItem("atensio_total", String(totalSessions)); } catch(e){}
+  }
+
+  var toastTimer;
+  function toast(msg) {
+    var t = $("toast");
+    t.textContent = msg;
+    t.classList.add("show");
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(function () { t.classList.remove("show"); }, 2600);
+  }
+
+  function fmtDate(ts) {
+    var d = new Date(ts);
+    var dd = String(d.getDate()).padStart(2, "0");
+    var mm = String(d.getMonth() + 1).padStart(2, "0");
+    var hh = String(d.getHours()).padStart(2, "0");
+    var mi = String(d.getMinutes()).padStart(2, "0");
+    return dd + "/" + mm + "/" + d.getFullYear() + " " + hh + ":" + mi;
+  }
+
+  // ---------- Navigation ----------
+  function showPage(name) {
+    // Meninggalkan halaman screening: jeda kamera & arus gaze supaya hemat & privasi.
+    var leavingScreening = $("page-screening").classList.contains("active") && name !== "screening";
+    if (leavingScreening && gazer && gazer.isStarted() && !testState.running) {
+      gazer.offGaze();
+      gazer.pause();
+    }
+    // Kembali ke tahap kalibrasi: lanjutkan WebGazer supaya klik terekam lagi.
+    if (name === "screening" && currentStep === 2) resumeTracking();
+    qsa(".page").forEach(function (p) { p.classList.remove("active"); });
+    $("page-" + name).classList.add("active");
+    qsa(".nav-item[data-page]").forEach(function (n) {
+      n.classList.toggle("active", n.getAttribute("data-page") === name);
+    });
+    // Stepper hanya relevan di alur screening.
+    $("stepper").style.visibility = (name === "screening") ? "visible" : "hidden";
+    if (name === "history") renderHistory();
+    closeDrawer();
+  }
+  // Hanya nav-item yang punya data-page yang berpindah halaman (themeToggle tidak).
+  qsa(".nav-item[data-page]").forEach(function (n) {
+    n.addEventListener("click", function () { showPage(n.getAttribute("data-page")); });
+  });
+
+  // ---------- Sidebar: collapse (desktop) + drawer (mobile) ----------
+  $("collapseBtn").addEventListener("click", function () {
+    $("sidebar").classList.toggle("collapsed");
+  });
+  function openDrawer() {
+    $("sidebar").classList.add("open");
+    $("scrim").hidden = false;
+  }
+  function closeDrawer() {
+    $("sidebar").classList.remove("open");
+    $("scrim").hidden = true;
+  }
+  $("menuBtn").addEventListener("click", openDrawer);
+  $("scrim").addEventListener("click", closeDrawer);
+
+  // ---------- Theme ----------
+  (function initTheme() {
+    var saved;
+    try { saved = localStorage.getItem("atensio_theme"); } catch(e){}
+    if (saved) document.documentElement.setAttribute("data-theme", saved);
+    updateThemeLabel();
+  })();
+  function currentTheme() {
+    var attr = document.documentElement.getAttribute("data-theme");
+    if (attr) return attr;
+    return window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+  }
+  function updateThemeLabel() {
+    var dark = currentTheme() === "dark";
+    $("themeLabel").textContent = dark ? "Mode terang" : "Mode gelap";
+    $("themeIcon").innerHTML = dark
+      ? '<circle cx="12" cy="12" r="5"/><line x1="12" y1="1" x2="12" y2="3"/><line x1="12" y1="21" x2="12" y2="23"/><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"/><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"/><line x1="1" y1="12" x2="3" y2="12"/><line x1="21" y1="12" x2="23" y2="12"/><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"/><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"/>'
+      : '<path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79Z"/>';
+  }
+  $("themeToggle").addEventListener("click", function () {
+    var next = currentTheme() === "dark" ? "light" : "dark";
+    document.documentElement.setAttribute("data-theme", next);
+    try { localStorage.setItem("atensio_theme", next); } catch(e){}
+    updateThemeLabel();
+  });
+
+  // ======================================================================
+  // Sesi pengukuran layar penuh
+  // ----------------------------------------------------------------------
+  // Kalibrasi, validasi, fiksasi, dan stimulus berjalan di geometri yang SAMA:
+  // layar penuh, tanpa scroll, panggung 16:9 terbesar di atas bilah kontrol
+  // pemeriksa. Model WebGazer memetakan mata -> koordinat viewport, jadi ukuran
+  // viewport dikunci saat titik kalibrasi pertama muncul dan tidak boleh berubah
+  // sampai tes selesai. Kalau berubah, pengukuran dihentikan/dijeda.
+  // ======================================================================
+  var etSession = { active: false, geo: null, interruptions: 0 };
+
+  function currentGeo() {
+    return { w: window.innerWidth, h: window.innerHeight, fs: !!document.fullscreenElement };
+  }
+  function geometryOk() {
+    if (!etSession.geo) return true;
+    var g = currentGeo();
+    return g.w === etSession.geo.w && g.h === etSession.geo.h && g.fs === etSession.geo.fs;
+  }
+  // Minta layar penuh (harus dari klik pengguna). cb dipanggil setelah transisi
+  // selesai, atau langsung bila layar penuh tidak didukung/ditolak.
+  function ensureFullscreen(cb) {
+    var el = document.documentElement;
+    if (document.fullscreenElement || !el.requestFullscreen) { cb(); return; }
+    el.requestFullscreen().then(function () { setTimeout(cb, 350); }, function () {
+      toast("Layar penuh ditolak browser — jangan ubah ukuran jendela selama sesi.");
+      cb();
+    });
+  }
+  function enterSession(cb) {
+    etSession.active = true;
+    document.body.classList.add("et-session");
+    ensureFullscreen(cb || function () {});
+  }
+  function exitSession() {
+    etSession.active = false;
+    document.body.classList.remove("et-session", "et-positioning", "et-measuring");
+    $("etBlocker").hidden = true;
+    if (document.fullscreenElement && document.exitFullscreen) document.exitFullscreen().catch(function () {});
+  }
+  // Kursor disembunyikan di panggung selama pengukuran (bukan saat klik kalibrasi).
+  function setMeasuring(on) { document.body.classList.toggle("et-measuring", !!on); }
+  // Tata letak sesi benar-benar aktif: panggung fixed di layar penuh. Gagal bila
+  // css/style.css versi lama masih tersimpan di cache browser.
+  function sessionLayoutOk() {
+    return getComputedStyle($("calStage")).position === "fixed";
+  }
+
+  function showBlocker(msg) {
+    $("etBlockerMsg").textContent = msg;
+    $("etRecal").hidden = true;
+    $("etBlocker").hidden = false;
+  }
+
+  function onGeometryChange() {
+    if (!etSession.active || !etSession.geo) return;
+    if (geometryOk()) {
+      if (!$("etBlocker").hidden) {
+        $("etBlocker").hidden = true;
+        if (currentStep === 2 && calState.phase === "aborted") startCalibrationFlow();
+      }
+      return;
+    }
+    if (!$("etBlocker").hidden) return;
+    interruptMeasurement();
+    showBlocker("Ukuran atau posisi layar berubah (mis. keluar dari layar penuh). Model kalibrasi hanya " +
+      "berlaku di geometri saat kalibrasi, jadi pengukuran dihentikan.");
+  }
+  window.addEventListener("resize", onGeometryChange);
+  document.addEventListener("fullscreenchange", onGeometryChange);
+
+  // Hentikan pengukuran yang sedang berjalan saat geometri berubah.
+  function interruptMeasurement() {
+    if (currentStep === 2 && (calState.phase === "collect" || calState.phase === "validate")) {
+      etSession.interruptions++;
+      abortCalibration();
+      calState.phase = "aborted";
+      $("calStatus").textContent = "Kalibrasi dibatalkan karena ukuran layar berubah.";
+    }
+    if (currentStep !== 3) return;
+    if (testState.phase === "fixation") {
+      etSession.interruptions++;
+      resetTestUI();
+      $("testStatus").textContent = "Tes dibatalkan sebelum stimulus karena ukuran layar berubah.";
+    } else if (testState.phase === "stimulus" && !testState.paused) {
+      etSession.interruptions++;
+      pauseTest();
+    } else if (testState.phase === "postval") {
+      etSession.interruptions++;
+      if (testState.cancelPost) { testState.cancelPost(); testState.cancelPost = null; }
+      finishPostValidation(null, "terputus (ukuran layar berubah)");
+    }
+  }
+
+  $("etRestore").addEventListener("click", function () {
+    ensureFullscreen(function () {
+      if (geometryOk()) { onGeometryChange(); return; }
+      $("etBlockerMsg").textContent = "Ukuran layar masih berbeda dari saat kalibrasi (" +
+        etSession.geo.w + "×" + etSession.geo.h + " vs " + window.innerWidth + "×" + window.innerHeight +
+        "). Kalibrasi harus diulang di ukuran ini.";
+      $("etRecal").hidden = false;
+    });
+  });
+  $("etRecal").addEventListener("click", function () {
+    $("etBlocker").hidden = true;
+    resetTestUI();
+    setStep(2);
+    startCalibrationFlow();
+  });
+
+  // ---------- Screening flow ----------
+  function setStep(n) {
+    currentStep = n;
+    qsa(".step").forEach(function (s) {
+      var step = parseInt(s.getAttribute("data-step"), 10);
+      s.classList.toggle("current", step === n);
+      s.classList.toggle("done", step < n);
+    });
+    qsa(".step__line").forEach(function (line, i) {
+      line.classList.toggle("filled", i < n - 1);
+    });
+    for (var i = 1; i <= 4; i++) {
+      $("view-" + i).hidden = (i !== n);
+    }
+  }
+
+  function startNewScreening() {
+    abortCalibration();
+    resetTestUI();
+    exitSession();
+    etSession.geo = null;
+    etSession.interruptions = 0;
+    session = null;
+    gazeData = [];
+    calState = { done: 0, attempt: 1, running: false, phase: "idle", cancelValidation: null };
+    valCorrection = { x: 0, y: 0, source: "tidak ada" };
+    gazeCorrection = { x: 0, y: 0, source: "tidak ada" };
+    headRef = null;
+    $("patientForm").reset();
+    // reset kalibrasi UI
+    $("calOverlay").hidden = false;
+    $("calMeta").hidden = true;
+    $("calStatus").textContent = "";
+    $("next2").disabled = true;
+    $("recal").hidden = true;
+    $("startCal").disabled = false;
+    $("startCal").textContent = "Mulai kalibrasi";
+    // Jeda WebGazer bila sedang jalan; jangan end() supaya kamera tidak perlu izin ulang.
+    if (gazer && gazer.isStarted()) { gazer.offGaze(); gazer.pause(); }
+    setStep(1);
+  }
+
+  // Tahap 1
+  $("patientForm").addEventListener("submit", function (e) {
+    e.preventDefault();
+    var prev = session;
+    session = {
+      pid: $("pid").value.trim(),
+      ageYears: $("page").value,
+      sex: $("psex").value,
+      group: $("pgroup").value || "Belum diketahui",
+      note: $("pnote").value.trim(),
+      ts: Date.now()
+    };
+    // Kembali ke formulir setelah kalibrasi selesai (mis. koreksi data): hasil
+    // validasi kalibrasi yang masih dipakai tetap ikut sesi ini.
+    if (prev && calState.phase === "done") session.validation = prev.validation;
+    setStep(2);
+  });
+  $("cancel1").addEventListener("click", function () {
+    if (gazer && gazer.isStarted()) { gazer.offGaze(); gazer.pause(); }
+    startNewScreening();     // reset form & kembali ke tahap 1
+    showPage("history");     // tidak ada dashboard; arahkan ke history
+  });
+  $("back2").addEventListener("click", function () {
+    var calibrated = calState.phase === "done";
+    abortCalibration();
+    exitSession();
+    if (gazer && gazer.isStarted()) { gazer.offGaze(); gazer.pause(); }
+    if (!calibrated) {
+      // Kalibrasi belum selesai: mulai lagi dari overlay "Mulai kalibrasi".
+      calState.phase = "idle";
+      $("calOverlay").hidden = false;
+      $("calMeta").hidden = true;
+      $("calStatus").textContent = "";
+    }
+    setStep(1);
+  });
+  $("back3").addEventListener("click", function () {
+    if (testState.running || testState.phase === "postval") return;
+    resetTestUI();
+    setStep(2);
+    $("calStatus").textContent = "Kalibrasi terakhir masih dipakai. Ulangi kalibrasi bila posisi anak berubah.";
+  });
+
+  // ======================================================================
+  // Tahap 2: KALIBRASI (WebGazer asli, dengan fallback simulasi)
+  // ----------------------------------------------------------------------
+  // Alur sesuai praktik WebGazer:
+  //  1. begin() -> kamera nyala, model mulai jalan; sesi masuk layar penuh.
+  //  2. Tiap subjek/percobaan mulai dari model KOSONG (clearData) dengan
+  //     WebGazer aktif (resume), jadi tidak mewarisi data subjek sebelumnya.
+  //  3. ATUR POSISI: pratinjau kamera besar di tengah layar sampai posisi anak
+  //     pas. Hanya di fase ini anak melihat wajahnya sendiri.
+  //  4. 15 titik; tiap titik diklik CLICKS_PER_POINT kali. Tiap klik memanggil
+  //     recordScreenPosition(x, y, 'click') di PUSAT titik = 1 sampel latih.
+  //     15 x 5 = 75 sampel. Default WebGazer 3.5.3 hanya memakai 50 sampel
+  //     klik terakhir, jadi adapter memperbesar window regresi ke 75 supaya
+  //     semua titik dipakai. Klik yang tidak masuk model (wajah tidak
+  //     terdeteksi) tidak dihitung. Pose kepala rata-rata selama klik menjadi
+  //     acuan pemantau posisi kepala.
+  //  5. VALIDASI di 5 titik BARU (bukan titik kalibrasi), sampel dari
+  //     setGazeListener, 1 dtk pertama tiap titik dibuang.
+  //  6. Error <= PASS_THRESHOLD px & semua titik sah -> lolos. Jika tidak, boleh
+  //     ulangi ATAU lanjut paksa (WebGazer webcam memang terbatas, tidak dikunci).
+  // ======================================================================
+  var CAL_POSITIONS = [
+    [10,10],[50,10],[90,10],
+    [10,30],[50,30],[90,30],
+    [10,50],[50,50],[90,50],
+    [10,70],[50,70],[90,70],
+    [10,90],[50,90],[90,90]
+  ];
+  // Titik validasi BARU: mengukur akurasi di lokasi yang tidak dihafal model.
+  // Dipakai untuk validasi awal (sebelum tes) dan validasi akhir (setelah
+  // stimulus) supaya pergeseran selama sesi bisa diukur di titik yang sama.
+  var VAL_POSITIONS = [[30,20],[70,20],[50,40],[30,80],[70,80]];
+  // Ambang lolos realistis untuk eye-tracking webcam (WebGazer).
+  // Protokol menyebut 100px untuk alat presisi; webcam wajar ~120-200px, jadi
+  // 180px dipakai sebagai batas "cukup baik untuk AOI setengah-layar".
+  var PASS_THRESHOLD = 180;
+  var VAL_SAMPLE_MS = 2500;   // lama menatap tiap titik saat validasi
+  var VAL_SETTLE_MS = 1000;   // awal tiap titik yang dibuang: reaksi + gerak mata + lag Kalman
+  var MIN_VAL_SAMPLES = 10;   // sampel minimum supaya error sebuah titik dianggap sah
+  // Fiksasi sebelum stimulus: pemeriksa mengonfirmasi anak menatap titik tengah;
+  // gaze FIX_SKIP_MS..FIX_COLLECT_MS setelah konfirmasi dipakai untuk offset.
+  var FIX_SKIP_MS = 200;
+  var FIX_COLLECT_MS = 1200;
+  var FIX_TIMEOUT_MS = 10000; // tanpa konfirmasi -> stimulus jalan tanpa koreksi fiksasi
+  var FIX_MAX_RMS = 150;      // sebaran maksimum (px) supaya offset fiksasi dipakai
+  // Toleransi posisi kepala terhadap pose saat kalibrasi.
+  var HEAD_SHIFT_WARN = 0.5;  // geser pusat mata, satuan jarak antar-mata (~3 cm)
+  var HEAD_SCALE_WARN = 0.15; // perubahan jarak ke kamera ±15%
+  var calBeginPromise = null;
+
+  // WebGazer wajib jalan selama kalibrasi: saat paused, recordScreenPosition()
+  // diam-diam tidak merekam apa pun dan loop prediksi berhenti.
+  function resumeTracking() {
+    if (gazer && gazer.isStarted()) gazer.resume();
+  }
+
+  // Di luar fase atur posisi, semua tampilan WebGazer disembunyikan dari anak:
+  // video wajahnya sendiri dan titik yang mengikuti mata adalah stimulus tambahan.
+  function hideTrackerPreview() {
+    if (!gazer) return;
+    gazer.showVideo(false);
+    gazer.showFaceOverlay(false);
+    gazer.showFaceFeedbackBox(false);
+    gazer.showPredictionPoints(false);
+  }
+
+  function calInstruction() {
+    return gazer && gazer.isReal()
+      ? "Klik tiap titik " + CLICKS_PER_POINT + "x sambil anak menatapnya. Pertahankan posisi duduk anak."
+      : "Mode simulasi (webgazer.js tidak ter-load). Klik tiap titik " + CLICKS_PER_POINT + "x.";
+  }
+
+  function clearCalPoints() {
+    qsa(".cal-point", $("calStage")).forEach(function (p) { p.remove(); });
+  }
+  function clearValPoints(stage) {
+    qsa(".val-point", stage).forEach(function (p) { p.remove(); });
+  }
+
+  // Koordinat viewport dari pusat sebuah elemen target di panggung.
+  function pointViewportXY(pt) {
+    var r = pt.getBoundingClientRect();
+    return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+  }
+
+  function describeShift(x, y) {
+    return (x > 0 ? "geser kanan " : x < 0 ? "geser kiri " : "horizontal ") + Math.abs(x) + " px, " +
+      (y > 0 ? "turun " : y < 0 ? "naik " : "vertikal ") + Math.abs(y) + " px";
+  }
+
+  function buildCalPoints(onAllDone) {
+    clearCalPoints();
+    calState.done = 0;
+    calState.phase = "collect";
+    $("calDone").textContent = "0";
+    $("calErr").textContent = "—";
+    CAL_POSITIONS.forEach(function (pos, idx) {
+      var pt = document.createElement("button");
+      pt.className = "cal-point";
+      pt.style.left = pos[0] + "%";
+      pt.style.top = pos[1] + "%";
+      pt.dataset.idx = idx;
+      pt.setAttribute("aria-label", "Titik kalibrasi " + (idx + 1));
+      var clicks = 0;
+      pt.addEventListener("click", function () {
+        if (pt.classList.contains("done")) return;
+        // Daftarkan posisi layar sebenarnya sebagai data latih WebGazer.
+        // Klik baru dihitung kalau sampelnya benar-benar masuk model.
+        var vp = pointViewportXY(pt);
+        if (gazer && !gazer.recordClick(vp.x, vp.y)) {
+          $("calStatus").textContent = "Klik tidak terekam: wajah/mata anak tidak terdeteksi kamera. " +
+            "Pastikan wajah terlihat jelas, lalu klik titik ini lagi.";
+          return;
+        }
+        $("calStatus").textContent = calInstruction();
+        clicks++;
+        pt.classList.add("filling");
+        pt.textContent = clicks;
+        pt.style.opacity = String(0.4 + 0.6 * (clicks / CLICKS_PER_POINT));
+        if (clicks >= CLICKS_PER_POINT) {
+          pt.classList.remove("filling");
+          pt.classList.add("done");
+          pt.textContent = "";
+          pt.style.opacity = "";
+          calState.done++;
+          $("calDone").textContent = calState.done;
+          if (calState.done === CAL_POSITIONS.length) onAllDone();
+        }
+      });
+      $("calStage").appendChild(pt);
+    });
+  }
+
+  // ---------- Pemantau posisi kepala ----------
+  // WebGazer hanya melihat isi potongan mata, bukan posisinya, jadi kepala yang
+  // bergeser/mendekat setelah kalibrasi membuat prediksi meleset tanpa disadari.
+  // Pose dibandingkan ke acuan (rata-rata saat klik kalibrasi): dx/dy = geseran
+  // pusat mata dalam satuan jarak antar-mata; scale = jarak antar-mata relatif
+  // (>1 lebih dekat ke kamera, <1 lebih jauh).
+  var headMon = { lastFaceAt: 0, last: null, timer: null };
+
+  function headPose(data) {
+    if (!headRef || !gazer || !data || !data.eyeFeatures) return null;
+    var p = gazer.poseOf(data.eyeFeatures);
+    if (!p) return null;
+    return { dx: (p.cx - headRef.cx) / headRef.iod, dy: (p.cy - headRef.cy) / headRef.iod, scale: p.iod / headRef.iod };
+  }
+  function headShift(h) { return Math.sqrt(h.dx * h.dx + h.dy * h.dy); }
+  function headMoved(h) {
+    return !!h && (headShift(h) > HEAD_SHIFT_WARN || Math.abs(h.scale - 1) > HEAD_SCALE_WARN);
+  }
+  function headWarningText(h) {
+    if (!headMoved(h)) return "";
+    var parts = [];
+    if (Math.abs(h.scale - 1) > HEAD_SCALE_WARN) parts.push(h.scale > 1 ? "terlalu dekat ke layar" : "terlalu jauh dari layar");
+    if (headShift(h) > HEAD_SHIFT_WARN) parts.push(Math.abs(h.dy) > Math.abs(h.dx) ? "kepala naik/turun" : "kepala bergeser ke samping");
+    return "⚠ Posisi kepala berubah dari saat kalibrasi (" + parts.join(", ") + "). Arahkan anak kembali ke posisi semula.";
+  }
+  function monitorHead(data) {
+    if (data && data.eyeFeatures) {
+      headMon.lastFaceAt = performance.now();
+      headMon.last = headPose(data);
+    }
+  }
+  function startHeadMonitor() {
+    stopHeadMonitor();
+    if (!(gazer && gazer.isReal())) return;
+    headMon.lastFaceAt = performance.now();
+    headMon.last = null;
+    headMon.timer = setInterval(function () {
+      var el = currentStep === 3 ? $("testNotice") : $("calNotice");
+      el.textContent = performance.now() - headMon.lastFaceAt > 700
+        ? "⚠ Wajah/mata anak tidak terdeteksi kamera."
+        : headWarningText(headMon.last);
+    }, 250);
+  }
+  function stopHeadMonitor() {
+    if (headMon.timer) { clearInterval(headMon.timer); headMon.timer = null; }
+    $("calNotice").textContent = "";
+    $("testNotice").textContent = "";
+  }
+  function meanPose(list) {
+    if (!list.length) return null;
+    var s = { dx: 0, dy: 0, scale: 0 };
+    list.forEach(function (h) { s.dx += h.dx; s.dy += h.dy; s.scale += h.scale; });
+    return { dx: s.dx / list.length, dy: s.dy / list.length, scale: s.scale / list.length };
+  }
+
+  // ---------- Validasi ----------
+  // Validasi generik di `stage` pada VAL_POSITIONS. Sampel dari setGazeListener
+  // (data yang sama dengan rekaman tes); VAL_SETTLE_MS pertama tiap titik dibuang
+  // karena masih berisi waktu reaksi anak, gerak mata dari titik sebelumnya, serta
+  // lag & overshoot filter Kalman WebGazer. Mengembalikan fungsi cancel().
+  function runValidation(stage, statusEl, label, onDone) {
+    var results = [];
+    var i = 0;
+    var current = null;      // titik yang sedang ditatap: target, onset, sampel
+    var lastGazeAt = 0;
+    var iv = null;
+    var cancelled = false;
+    clearValPoints(stage);
+
+    if (gazer) {
+      gazer.onGaze(function (data) {
+        monitorHead(data);
+        if (!current || !data || data.x == null) return;
+        var now = performance.now();
+        lastGazeAt = now;
+        if (now - current.onset < VAL_SETTLE_MS) return;
+        current.samples.push([data.x, data.y]);
+        var h = headPose(data);
+        if (h) current.poses.push(h);
+      });
+    }
+
+    function nextPoint() {
+      if (cancelled) return;
+      clearValPoints(stage);
+      if (i >= VAL_POSITIONS.length) {
+        current = null;
+        if (gazer) gazer.offGaze();
+        onDone(results);
+        return;
+      }
+      var pt = document.createElement("div");
+      pt.className = "val-point";
+      pt.style.left = VAL_POSITIONS[i][0] + "%";
+      pt.style.top = VAL_POSITIONS[i][1] + "%";
+      stage.appendChild(pt);
+      current = { target: pointViewportXY(pt), onset: performance.now(), samples: [], poses: [] };
+      iv = setInterval(function () {
+        var elapsed = performance.now() - current.onset;
+        var remain = Math.ceil((VAL_SAMPLE_MS - elapsed) / 1000);
+        statusEl.textContent = label + " (" + (i + 1) + "/" + VAL_POSITIONS.length +
+          ") — TATAP titik oranye, jangan klik. " + (remain > 0 ? remain + " dtk " : "") +
+          (performance.now() - lastGazeAt < 300 ? "• gaze terbaca" : "• menunggu gaze…");
+        if (elapsed >= VAL_SAMPLE_MS) {
+          clearInterval(iv);
+          iv = null;
+          var st = pointStats(current.target, current.samples);
+          st.head = meanPose(current.poses);
+          results.push(st);
+          i++;
+          nextPoint();
+        }
+      }, 100);
+    }
+    statusEl.textContent = label + " — tatap titik oranye yang menyala…";
+    var startTimer = setTimeout(nextPoint, 800);
+    return function cancel() {
+      cancelled = true;
+      clearTimeout(startTimer);
+      if (iv) clearInterval(iv);
+      current = null;
+      if (gazer) gazer.offGaze();
+      clearValPoints(stage);
+    };
+  }
+
+  // Statistik satu titik (px). error = rata-rata jarak tiap sampel ke target
+  // (metrik di literatur WebGazer, dipakai untuk ambang); akurasi = jarak pusat
+  // sebaran sampel ke target; presisi = RMS jarak sampel ke pusatnya.
+  function pointStats(target, samples) {
+    var n = samples.length;
+    var st = { x: Math.round(target.x), y: Math.round(target.y), n: n, error: null, accuracy: null, precision: null };
+    if (n < MIN_VAL_SAMPLES) return st;
+    var cx = 0, cy = 0, sumDist = 0, sumSq = 0;
+    samples.forEach(function (s) {
+      var dx = s[0] - target.x, dy = s[1] - target.y;
+      sumDist += Math.sqrt(dx * dx + dy * dy);
+      cx += s[0]; cy += s[1];
+    });
+    cx /= n; cy /= n;
+    samples.forEach(function (s) {
+      var dx = s[0] - cx, dy = s[1] - cy;
+      sumSq += dx * dx + dy * dy;
+    });
+    var ax = cx - target.x, ay = cy - target.y;
+    st.error = sumDist / n;
+    st.accuracy = Math.sqrt(ax * ax + ay * ay);
+    st.precision = Math.sqrt(sumSq / n);
+    st.meanX = cx;
+    st.meanY = cy;
+    return st;
+  }
+
+  // Titik dengan sampel < MIN_VAL_SAMPLES (wajah/mata hilang) tidak sah dan tidak
+  // ikut dirata-rata.
+  function summarizeValidation(results) {
+    var valid = results.filter(function (r) { return r.error != null; });
+    function mean(key) {
+      return Math.round(valid.reduce(function (a, r) { return a + r[key]; }, 0) / valid.length);
+    }
+    return {
+      points: results, valid: valid.length, total: results.length,
+      error: valid.length ? mean("error") : null,
+      accuracy: valid.length ? mean("accuracy") : null,
+      precision: valid.length ? mean("precision") : null,
+      head: meanPose(results.map(function (r) { return r.head; }).filter(Boolean))
+    };
+  }
+
+  // Pergeseran (drift) = rata-rata jarak pusat gaze validasi akhir ke pusat gaze
+  // validasi awal di titik yang sama (hanya titik yang sah di keduanya).
+  function driftBetween(pre, post) {
+    if (!pre || !post || !pre.points || !post.points) return null;
+    var d = [];
+    post.points.forEach(function (p, k) {
+      var q = pre.points[k];
+      if (p.error == null || !q || q.error == null || q.meanX == null) return;
+      var dx = p.meanX - q.meanX, dy = p.meanY - q.meanY;
+      d.push(Math.sqrt(dx * dx + dy * dy));
+    });
+    return d.length ? Math.round(d.reduce(function (a, b) { return a + b; }, 0) / d.length) : null;
+  }
+
+  // Lolos = semua titik sah DAN error <= PASS_THRESHOLD.
+  function finishValidation(results) {
+    calState.phase = "done";
+    calState.cancelValidation = null;
+    setMeasuring(false);
+    stopHeadMonitor();
+    var v = summarizeValidation(results);
+    var valid = results.filter(function (r) { return r.error != null; });
+    v.correctionX = 0;
+    v.correctionY = 0;
+    v.correctionApplied = false;
+    var complete = v.total > 0 && v.valid === v.total;
+    if (complete && v.error != null && v.error <= PASS_THRESHOLD && gazer && gazer.isReal()) {
+      valCorrection = {
+        x: valid.reduce(function (sum, r) { return sum + r.x - r.meanX; }, 0) / valid.length,
+        y: valid.reduce(function (sum, r) { return sum + r.y - r.meanY; }, 0) / valid.length,
+        source: "validasi"
+      };
+      v.correctionX = Math.round(valCorrection.x);
+      v.correctionY = Math.round(valCorrection.y);
+      v.correctionApplied = true;
+    } else {
+      valCorrection = { x: 0, y: 0, source: "tidak ada" };
+    }
+    gazeCorrection = { x: valCorrection.x, y: valCorrection.y, source: valCorrection.source };
+    if (session) session.validation = v;   // ikut tercatat di header CSV
+    // Tidak dikunci: keputusan lanjut/ulang di tangan pemeriksa.
+    $("next2").disabled = false;
+    if (!valid.length) {
+      $("calErr").textContent = "n/a";
+      $("recal").hidden = false;
+      $("calStatus").textContent = "Validasi tidak menangkap prediksi. Boleh ulangi, " +
+        "atau lanjut saja (akurasi mungkin rendah).";
+      toast("Validasi kosong — boleh ulangi atau lanjut saja.");
+      return;
+    }
+    $("calErr").textContent = v.error;
+    var stats = "~" + v.error + " px error mentah di 5 titik baru (akurasi ~" + v.accuracy + " px, presisi ~" + v.precision + " px)";
+    if (complete && v.error <= PASS_THRESHOLD) {
+      $("recal").hidden = true;
+      var correctionText = v.correctionApplied
+        ? "Koreksi bias awal: " + describeShift(v.correctionX, v.correctionY) + " (diperbarui oleh fiksasi sebelum stimulus)."
+        : "Koreksi offset tidak diterapkan pada mode simulasi.";
+      $("calStatus").textContent = "Kalibrasi cukup baik: " + stats + ". " +
+        correctionText + " Silakan lanjut.";
+      toast("Kalibrasi lolos (error ~" + v.error + " px)");
+    } else {
+      $("recal").hidden = false;
+      var why = complete ? "di atas " + PASS_THRESHOLD + " px"
+        : (v.total - v.valid) + " titik validasi kurang data (wajah/mata tidak terbaca)";
+      $("calStatus").textContent = stats + " — " + why +
+        ". Disarankan ulangi, tapi boleh lanjut saja.";
+      toast("Validasi belum lolos — boleh ulangi atau lanjut saja.");
+    }
+  }
+
+  // Hentikan percobaan kalibrasi yang sedang berjalan (titik, validasi, pratinjau).
+  function abortCalibration() {
+    if (calState.cancelValidation) { calState.cancelValidation(); calState.cancelValidation = null; }
+    clearCalPoints();
+    clearValPoints($("calStage"));
+    document.body.classList.remove("et-positioning");
+    hideTrackerPreview();
+    setMeasuring(false);
+    stopHeadMonitor();
+    $("calBeginPoints").hidden = true;
+  }
+
+  function startCalibrationFlow() {
+    // Kalibrasi HANYA di sesi layar penuh (geometrinya = geometri tes), termasuk
+    // "Ulangi kalibrasi" setelah pemeriksa sempat kembali ke formulir.
+    if (!etSession.active) enterSession();
+    if (!sessionLayoutOk()) {
+      exitSession();
+      $("calStatus").textContent = "Tampilan sesi layar penuh tidak termuat (kemungkinan css/style.css versi lama " +
+        "tersimpan di cache browser). Tekan Ctrl+Shift+R untuk memuat ulang halaman, lalu mulai kalibrasi lagi.";
+      toast("Kalibrasi dibatalkan — muat ulang halaman dengan Ctrl+Shift+R");
+      return;
+    }
+    // Tiap subjek/percobaan: WebGazer aktif, model dikosongkan, geometri dikunci ulang.
+    abortCalibration();
+    resumeTracking();
+    if (gazer) gazer.clearData();
+    valCorrection = { x: 0, y: 0, source: "tidak ada" };
+    gazeCorrection = { x: 0, y: 0, source: "tidak ada" };
+    headRef = null;
+    etSession.geo = null;
+    // Semua sampel kalibrasi harus muat di window regresi. Kalau tidak, sampel
+    // awal tertimpa diam-diam dan kalibrasinya tidak valid.
+    var needed = CAL_POSITIONS.length * CLICKS_PER_POINT;
+    var capacity = gazer && gazer.isReal() ? gazer.sampleCapacity() : needed;
+    if (capacity < needed) {
+      $("calStatus").textContent = "Kalibrasi tidak bisa dijalankan: window sampel WebGazer " +
+        (capacity < 0 ? "tidak terbaca" : "hanya " + capacity) + " (butuh " + needed +
+        "). Pastikan assets/webgazer.js versi 3.5.3.";
+      toast("Kalibrasi tidak valid — lihat pesan di bawah panggung");
+      return;
+    }
+    // Model baru dikosongkan: screening hanya boleh lanjut setelah validasi ulang.
+    $("next2").disabled = true;
+    $("recal").hidden = true;
+    $("calOverlay").hidden = true;
+    $("calMeta").hidden = false;
+    $("calAttempt").textContent = calState.attempt;
+    $("calDone").textContent = "0";
+    $("calErr").textContent = "—";
+    if (session) session.validation = null;
+    startPositioning();
+  }
+
+  // Fase atur posisi: pratinjau kamera besar di tengah layar + kotak umpan balik,
+  // HANYA sebelum titik kalibrasi.
+  function startPositioning() {
+    calState.phase = "position";
+    document.body.classList.add("et-positioning");
+    if (gazer) {
+      gazer.showVideo(wgPrefs.showVideo);
+      gazer.showFaceOverlay(true);
+      gazer.showFaceFeedbackBox(true);
+    }
+    $("calBeginPoints").hidden = false;
+    $("calStatus").textContent = (gazer && gazer.isReal()
+      ? "ATUR POSISI — wajah anak di tengah kotak pratinjau (kotak hijau), jarak 50–70 cm, kamera sejajar mata. " +
+        "Posisi ini harus dipertahankan sampai tes selesai."
+      : "Mode simulasi (webgazer.js tidak ter-load). Klik \"Mulai titik kalibrasi\".") +
+      (document.fullscreenElement ? "" : " Layar penuh TIDAK aktif — jangan ubah ukuran jendela selama sesi.");
+  }
+
+  function beginCalibrationPoints() {
+    document.body.classList.remove("et-positioning");
+    $("calBeginPoints").hidden = true;
+    hideTrackerPreview();
+    ensureFullscreen(function () {
+      etSession.geo = currentGeo();   // geometri kalibrasi = geometri validasi & tes
+      $("calStatus").textContent = calInstruction();
+      buildCalPoints(onCalibrationPointsDone);
+    });
+  }
+  $("calBeginPoints").addEventListener("click", beginCalibrationPoints);
+
+  function onCalibrationPointsDone() {
+    clearCalPoints();
+    if (gazer && gazer.isReal()) {
+      headRef = gazer.referencePose();
+      calState.phase = "validate";
+      setMeasuring(true);
+      startHeadMonitor();
+      calState.cancelValidation = runValidation($("calStage"), $("calStatus"), "VALIDASI", finishValidation);
+    } else {
+      // Simulasi: beri error acak yang masuk akal.
+      var e = 55 + Math.random() * 70;
+      finishValidation([{ x: 0, y: 0, n: 30, error: e, accuracy: e * 0.7, precision: e * 0.5, meanX: 0, meanY: 0 }]);
+    }
+  }
+
+  $("startCal").addEventListener("click", function () {
+    $("startCal").disabled = true;
+    $("startCal").textContent = "Menyiapkan kamera…";
+    enterSession();   // layar penuh harus diminta langsung dari klik ini
+    // begin() WebGazer (async). Kamera minta izin di sini.
+    var ready = gazer
+      ? gazer.init({
+          sampleWindow: CAL_POSITIONS.length * CLICKS_PER_POINT,
+          showVideo: wgPrefs.showVideo,
+          videoW: 360, videoH: 270,   // = ukuran pratinjau di fase atur posisi (CSS)
+          // Titik gaze WebGazer tidak pernah ditampilkan (anak akan mengikutinya);
+          // pemeriksa memantau posisi lewat kotak umpan balik di fase atur posisi.
+          showPredictionPoints: false,
+          showFaceOverlay: true,
+          showFaceFeedbackBox: true,
+          kalman: true
+        })
+      : Promise.resolve(false);
+
+    calBeginPromise = ready.then(function (real) {
+      $("startCal").disabled = false;
+      $("startCal").textContent = "Mulai kalibrasi";
+      if (real && gazer && !gazer.compatible()) {
+        toast("Browser mungkin tidak sepenuhnya didukung WebGazer.");
+      }
+      startCalibrationFlow();
+    }).catch(function (e) {
+      exitSession();
+      $("startCal").disabled = false;
+      $("startCal").textContent = "Mulai kalibrasi";
+      toast("Gagal mengakses kamera: " + (e && e.message ? e.message : "izin ditolak"));
+    });
+  });
+
+  $("recal").addEventListener("click", function () {
+    if (calState.attempt >= 3) {
+      $("calStatus").textContent = "Sudah 3 percobaan. Periksa posisi & pencahayaan, lalu mulai sesi ulang.";
+      toast("Sudah 3 percobaan. Periksa posisi & pencahayaan, lalu mulai sesi ulang.");
+      return;
+    }
+    calState.attempt++;
+    $("calAttempt").textContent = calState.attempt;
+    startCalibrationFlow();   // kalibrasi lama dihapus di dalamnya (clearData)
+  });
+
+  $("next2").addEventListener("click", function () {
+    // (Listener mouse WebGazer sudah dilepas sejak begin(), jadi gaze murni dari mata.)
+    hideTrackerPreview();
+    enterSession(function () {
+      setStep(3);
+      if (!geometryOk()) {
+        showBlocker("Ukuran layar berbeda dari saat kalibrasi. Kembalikan ke layar penuh, atau ulangi kalibrasi.");
+      }
+    });
+  });
+
+  // ======================================================================
+  // Tahap 3: TES + PEREKAMAN GAZE (setGazeListener WebGazer asli)
+  // ----------------------------------------------------------------------
+  // Urutan: FIKSASI (titik tengah, pemeriksa konfirmasi anak menatap) ->
+  // STIMULUS (direkam) -> VALIDASI AKHIR (5 titik yang sama dengan validasi awal,
+  // untuk mengukur pergeseran). Semua sampel dicatat, termasuk saat wajah
+  // tidak terdeteksi (valid=0), lengkap dengan pose kepala per sampel.
+  // Pause/Resume memakai webgazer.pause()/resume(); durasi jeda tidak
+  // dihitung ke dalam t supaya linimasa tetap akurat.
+  // ======================================================================
+  function elapsedMs() {
+    if (!testState.running) return 0;
+    var base = performance.now() - testState.start - testState.pausedAccum;
+    if (testState.paused) base -= (performance.now() - testState.pauseStart);
+    return base;
+  }
+  function stimElapsedSec() {
+    if (testState.stimStartMs == null) return 0;
+    return Math.max(0, (elapsedMs() - testState.stimStartMs) / 1000);
+  }
+
+  function resetTestUI() {
+    if (testState.cancelPost) { testState.cancelPost(); testState.cancelPost = null; }
+    if (fixState) { clearTimeout(fixState.timer); fixState = null; }
+    testState.running = false;
+    testState.paused = false;
+    testState.pausedAccum = 0;
+    testState.phase = "idle";
+    if (testState.tick) { clearInterval(testState.tick); testState.tick = null; }
+    if (gazer) gazer.offGaze();
+    stopHeadMonitor();
+    setMeasuring(false);
+    $("testTime").textContent = "0.0";
+    $("testSamples").textContent = "0";
+    $("testFps").textContent = "—";
+    $("testProgress").style.width = "0";
+    $("testProgressWrap").hidden = true;
+    $("startTest").hidden = false;
+    $("startTest").textContent = "▶ Mulai tes";
+    $("back3").hidden = false;
+    ["fixConfirm", "fixSkip", "pauseTest", "stopTest", "postSkip", "next3"].forEach(function (id) { $(id).hidden = true; });
+    $("fixTarget").hidden = true;
+    $("videoStage").classList.remove("is-calib");
+    $("testStatus").textContent = "";
+    $("gazeDot").style.display = "none";
+    drawAoiOverlay(false);
+    var v = $("stimVideo");
+    if (v) { try { v.pause(); } catch (e) {} }
+  }
+
+  // Petakan koordinat viewport -> relatif panggung video (untuk titik overlay).
+  function mapToStage(vx, vy) {
+    var r = $("videoStage").getBoundingClientRect();
+    return { x: vx - r.left, y: vy - r.top };
+  }
+
+  // ======================================================================
+  // AOI (Area of Interest)
+  // ----------------------------------------------------------------------
+  // Paradigma sosial-vs-geometris: panggung dibagi dua vertikal.
+  //   - AOI KIRI  = sosial    (anak beraktivitas fisik)
+  //   - AOI KANAN = geometris (objek bergerak)
+  // Koordinat AOI disimpan RELATIF PANGGUNG (px) + ukuran panggung, supaya
+  // backend bisa memetakan gaze (yang juga relatif panggung) ke AOI, lalu
+  // menghitung SPI, TFF, fiksasi, dll. Frontend TIDAK menghitung biomarker.
+  // ======================================================================
+  var AOI_SIDE = { social: "left", geometric: "right" }; // tetap: sosial kiri
+
+  // Geometri AOI dalam px relatif panggung video saat ini.
+  function aoiGeometry() {
+    var r = $("videoStage").getBoundingClientRect();
+    var w = Math.round(r.width), h = Math.round(r.height);
+    var half = Math.round(w / 2);
+    return {
+      stageW: w, stageH: h,
+      social:    { x: 0,    y: 0, w: half,     h: h },   // kiri
+      geometric: { x: half, y: 0, w: w - half, h: h }    // kanan
+    };
+  }
+
+  // Tentukan AOI sebuah titik (relatif panggung).
+  function classifyAOI(sx, sy, geo) {
+    function inBox(b) { return sx >= b.x && sx < b.x + b.w && sy >= b.y && sy < b.y + b.h; }
+    if (inBox(geo.social)) return "social";
+    if (inBox(geo.geometric)) return "geometric";
+    return "outside";
+  }
+
+  // Garis pembatas AOI + label: hanya mode uji coba (titik pandangan dinyalakan),
+  // karena garis & teks di atas stimulus ikut terlihat anak.
+  function drawAoiOverlay(show) {
+    var stage = $("videoStage");
+    var ov = document.getElementById("aoiOverlay");
+    if (!show) { if (ov) ov.remove(); return; }
+    if (!ov) {
+      ov = document.createElement("div");
+      ov.id = "aoiOverlay";
+      ov.className = "aoi-overlay";
+      ov.innerHTML =
+        '<div class="aoi-divider"></div>' +
+        '<span class="aoi-label aoi-label--left">AOI Sosial</span>' +
+        '<span class="aoi-label aoi-label--right">AOI Geometris</span>';
+      stage.appendChild(ov);
+    }
+  }
+
+  // Durasi stimulus: kalau video nyata ada, pakai durasinya; kalau placeholder, pakai dummy.
+  function testDurationSec() {
+    var v = $("stimVideo");
+    if (v && isFinite(v.duration) && v.duration > 0) return v.duration;
+    return testState.videoDummySec;
+  }
+  function videoTimeAt(t) {
+    var v = $("stimVideo");
+    if (v && isFinite(v.currentTime)) return +v.currentTime.toFixed(3);
+    return +((t - testState.stimStartMs) / 1000).toFixed(3);
+  }
+
+  function startTest() {
+    if (!geometryOk()) {
+      showBlocker("Ukuran layar berbeda dari saat kalibrasi. Kembalikan ke layar penuh, atau ulangi kalibrasi.");
+      return;
+    }
+    resetTestUI();
+    gazeData = [];
+    // Mulai dari koreksi validasi awal; fiksasi sebelum stimulus bisa menggantinya.
+    gazeCorrection = { x: valCorrection.x, y: valCorrection.y, source: valCorrection.source };
+    testState.running = true;
+    testState.paused = false;
+    testState.pausedAccum = 0;
+    testState.start = performance.now();
+    testState.phase = "fixation";
+    // Kunci geometri AOI & posisi panggung untuk rekaman ini.
+    testState.aoi = aoiGeometry();
+    var rect = $("videoStage").getBoundingClientRect();
+    testState.stageRect = { x: rect.left, y: rect.top, w: rect.width, h: rect.height };
+    // Dikunci per rekaman & dicatat di CSV: sesi dengan overlay terlihat bisa dieksklusi.
+    testState.dotVisible = !!wgPrefs.showDot;
+    testState.fixation = null;
+    testState.stimStartMs = null;
+    testState.headSamples = 0;
+    testState.headWarnSamples = 0;
+    testState.validCount = 0;
+    testState.fpsCount = 0;
+    testState.fpsWindowStart = performance.now();
+    if (session) session.validationPost = null;
+    $("startTest").hidden = true;
+    $("back3").hidden = true;
+    $("testProgressWrap").hidden = false;
+    $("videoStage").classList.add("is-calib");
+    setMeasuring(true);
+    startHeadMonitor();
+
+    if (gazer) {
+      gazer.resume();
+      gazer.onGaze(onTestGaze);
+    }
+    // Timer UI (durasi, progress, fps) terpisah dari arus gaze.
+    testState.tick = setInterval(testTick, 100);
+    runFixation(startStimulus);
+  }
+
+  function onTestGaze(data, elapsed) {
+    if (!testState.running || testState.paused) return;
+    if (testState.phase !== "fixation" && testState.phase !== "stimulus") return;
+    var now = performance.now();
+    var t = Math.round(elapsedMs());
+    var ok = !!(data && data.x != null);
+    var stim = testState.phase === "stimulus";
+    monitorHead(data);
+    var row = {
+      t: t, wg: elapsed != null ? Math.round(elapsed) : "", phase: stim ? "stimulus" : "fiksasi",
+      videoTime: stim ? videoTimeAt(t) : "", valid: ok ? 1 : 0,
+      x: "", y: "", sx: "", sy: "", aoi: "", hdx: "", hdy: "", hs: ""
+    };
+    var h = ok ? headPose(data) : null;
+    if (h) {
+      row.hdx = h.dx.toFixed(3);
+      row.hdy = h.dy.toFixed(3);
+      row.hs = h.scale.toFixed(3);
+      if (stim) {
+        testState.headSamples++;
+        if (headMoved(h)) testState.headWarnSamples++;
+      }
+    }
+    if (ok) {
+      // Koordinat relatif panggung (dengan koreksi offset aktif) + klasifikasi AOI.
+      var p = mapToStage(data.x + gazeCorrection.x, data.y + gazeCorrection.y);
+      row.x = Math.round(data.x);
+      row.y = Math.round(data.y);
+      row.sx = Math.round(p.x);
+      row.sy = Math.round(p.y);
+      row.aoi = classifyAOI(p.x, p.y, testState.aoi);
+      testState.lastGaze = data;
+      if (fixState && fixState.confirmAt) {
+        var dt = now - fixState.confirmAt;
+        if (dt >= FIX_SKIP_MS && dt <= FIX_COLLECT_MS) fixState.samples.push([data.x, data.y]);
+      }
+      if (stim) {
+        testState.validCount++;
+        testState.fpsCount++;
+        if (testState.dotVisible) {
+          var gd = $("gazeDot");
+          gd.style.left = p.x + "px";
+          gd.style.top = p.y + "px";
+        }
+      }
+    }
+    gazeData.push(row);
+  }
+
+  // ---------- Fiksasi sebelum stimulus ----------
+  // Penarik perhatian di tengah panggung. Pemeriksa mengonfirmasi saat anak
+  // menatapnya; offset (target - pusat gaze) dipakai sebagai koreksi selama
+  // stimulus bila datanya cukup & stabil. Ini mengukur bias SAAT ITU, termasuk
+  // akibat posisi duduk yang berubah sejak kalibrasi (drift correction).
+  var fixState = null;
+  function runFixation(onDone) {
+    var tgt = $("fixTarget");
+    tgt.hidden = false;
+    fixState = { center: pointViewportXY(tgt), confirmAt: null, confirmT: null, samples: [], awaiting: true, timer: null, onDone: onDone };
+    $("fixConfirm").hidden = false;
+    $("fixSkip").hidden = false;
+    $("testStatus").textContent = "FIKSASI — tunggu anak menatap titik tengah, lalu klik \"Anak menatap titik\" (atau tekan Spasi).";
+    fixState.timer = setTimeout(function () { endFixation("timeout (tanpa konfirmasi)"); }, FIX_TIMEOUT_MS);
+  }
+  function confirmFixation() {
+    var f = fixState;
+    if (!f || !f.awaiting) return;
+    f.awaiting = false;
+    f.confirmAt = performance.now();
+    f.confirmT = Math.round(elapsedMs());
+    clearTimeout(f.timer);
+    $("fixConfirm").hidden = true;
+    $("testStatus").textContent = "FIKSASI — merekam titik tengah…";
+    f.timer = setTimeout(function () { endFixation("ok"); }, FIX_COLLECT_MS);
+  }
+  function endFixation(status) {
+    var f = fixState;
+    if (!f) return;
+    fixState = null;
+    clearTimeout(f.timer);
+    $("fixTarget").hidden = true;
+    $("fixConfirm").hidden = true;
+    $("fixSkip").hidden = true;
+    var res = { status: status, x: f.center.x, y: f.center.y, n: f.samples.length, accuracy: null,
+                precision: null, offsetX: null, offsetY: null, confirmT: f.confirmT, applied: false };
+    if (status === "ok") {
+      var st = pointStats(f.center, f.samples);
+      if (st.error == null) {
+        res.status = "kurang data";
+      } else {
+        res.accuracy = st.accuracy;
+        res.precision = st.precision;
+        res.offsetX = f.center.x - st.meanX;
+        res.offsetY = f.center.y - st.meanY;
+        if (st.precision > FIX_MAX_RMS) {
+          res.status = "tidak stabil";
+        } else if (gazer && gazer.isReal()) {
+          gazeCorrection = { x: res.offsetX, y: res.offsetY, source: "fiksasi" };
+          res.applied = true;
+        }
+      }
+    }
+    testState.fixation = res;
+    f.onDone();
+  }
+  $("fixConfirm").addEventListener("click", confirmFixation);
+  $("fixSkip").addEventListener("click", function () { endFixation("dilewati pemeriksa"); });
+  document.addEventListener("keydown", function (e) {
+    if (e.code !== "Space" || !fixState || !fixState.awaiting) return;
+    e.preventDefault();
+    confirmFixation();
+  });
+
+  function startStimulus() {
+    if (!testState.running) return;
+    testState.phase = "stimulus";
+    testState.stimStartMs = elapsedMs();
+    $("videoStage").classList.remove("is-calib");
+    drawAoiOverlay(testState.dotVisible);
+    if (testState.dotVisible) $("gazeDot").style.display = "block";
+    // Putar video stimulus bila ada.
+    var v = $("stimVideo");
+    if (v) { try { v.currentTime = 0; v.play(); } catch (e) {} }
+    $("pauseTest").hidden = false;
+    $("pauseTest").textContent = "⏸ Jeda";
+    $("stopTest").hidden = false;
+    var fx = testState.fixation;
+    $("testStatus").textContent = "MEREKAM stimulus. Koreksi offset: " +
+      (gazeCorrection.source === "tidak ada" ? "tidak ada"
+        : describeShift(Math.round(gazeCorrection.x), Math.round(gazeCorrection.y)) + " (dari " + gazeCorrection.source + ")") +
+      (fx && !fx.applied ? " • fiksasi: " + fx.status : "") + ".";
+  }
+
+  function testTick() {
+    if (!testState.running || testState.paused) return;
+    var sec = stimElapsedSec();
+    $("testTime").textContent = sec.toFixed(1);
+    $("testSamples").textContent = testState.validCount;
+    $("testProgress").style.width = Math.min(100, (sec / testDurationSec()) * 100) + "%";
+    var now = performance.now();
+    if (now - testState.fpsWindowStart >= 1000) {
+      $("testFps").textContent = Math.round(testState.fpsCount * 1000 / (now - testState.fpsWindowStart));
+      testState.fpsCount = 0;
+      testState.fpsWindowStart = now;
+    }
+    if (testState.phase === "stimulus" && sec >= testDurationSec()) stopTest();
+  }
+
+  function pauseTest() {
+    if (!testState.running || testState.paused || testState.phase !== "stimulus") return;
+    testState.paused = true;
+    testState.pauseStart = performance.now();
+    if (gazer) gazer.pause();              // webgazer.pause()
+    var v = $("stimVideo");
+    if (v) { try { v.pause(); } catch (e) {} }
+    $("pauseTest").textContent = "▶ Lanjut";
+    $("gazeDot").style.display = "none";
+    toast("Tes dijeda");
+  }
+
+  function resumeTest() {
+    if (!testState.running || !testState.paused) return;
+    if (!geometryOk()) { toast("Kembalikan layar penuh dulu sebelum melanjutkan."); return; }
+    testState.pausedAccum += performance.now() - testState.pauseStart;
+    testState.paused = false;
+    if (gazer) gazer.resume();             // webgazer.resume()
+    var v = $("stimVideo");
+    if (v) { try { v.play(); } catch (e) {} }
+    $("pauseTest").textContent = "⏸ Jeda";
+    if (testState.dotVisible) $("gazeDot").style.display = "block";
+    toast("Tes dilanjutkan");
+  }
+
+  function stopTest() {
+    if (!testState.running) return;
+    var wasStimulus = testState.phase === "stimulus";
+    testState.running = false;
+    testState.paused = false;
+    if (testState.tick) { clearInterval(testState.tick); testState.tick = null; }
+    if (fixState) { clearTimeout(fixState.timer); fixState = null; }
+    if (gazer) gazer.offGaze();
+    var v = $("stimVideo");
+    if (v) { try { v.pause(); } catch (e) {} }
+    ["fixConfirm", "fixSkip", "pauseTest", "stopTest"].forEach(function (id) { $(id).hidden = true; });
+    $("fixTarget").hidden = true;
+    $("gazeDot").style.display = "none";
+    drawAoiOverlay(false);
+    // Tanpa toast saat lanjut ke validasi akhir: anak sedang diminta menatap titik.
+    if (wasStimulus && geometryOk()) {
+      startPostValidation();
+    } else {
+      toast("Perekaman selesai — " + testState.validCount + " sampel valid");
+      finishTestUI();
+    }
+  }
+
+  // ---------- Validasi akhir ----------
+  // Titik yang sama dengan validasi awal, di panggung yang sama, segera setelah
+  // stimulus: mengukur akurasi di akhir sesi dan pergeseran sejak validasi awal.
+  function startPostValidation() {
+    testState.phase = "postval";
+    $("videoStage").classList.add("is-calib");
+    $("postSkip").hidden = false;
+    setMeasuring(true);
+    startHeadMonitor();
+    resumeTracking();   // bisa ter-pause bila tes dihentikan saat dijeda
+    testState.cancelPost = runValidation($("videoStage"), $("testStatus"), "VALIDASI AKHIR", function (results) {
+      testState.cancelPost = null;
+      finishPostValidation(results);
+    });
+  }
+  function finishPostValidation(results, skipped) {
+    var post;
+    if (results) {
+      post = summarizeValidation(results);
+      post.drift = driftBetween(session && session.validation, post);
+    } else {
+      post = { skipped: skipped };
+    }
+    if (session) session.validationPost = post;
+    finishTestUI();
+  }
+  function finishTestUI() {
+    testState.phase = "done";
+    setMeasuring(false);
+    stopHeadMonitor();
+    if (gazer) { gazer.offGaze(); gazer.pause(); }  // hentikan arus & prediksi
+    $("videoStage").classList.remove("is-calib");
+    $("postSkip").hidden = true;
+    $("next3").hidden = false;
+    $("back3").hidden = false;
+    $("startTest").hidden = false;
+    $("startTest").textContent = "▶ Rekam ulang";
+    var post = session && session.validationPost;
+    $("testStatus").textContent = !post ? "Perekaman selesai."
+      : post.skipped ? "Validasi akhir " + post.skipped + "."
+      : post.error == null ? "Validasi akhir tidak menangkap prediksi."
+      : "Validasi akhir: error ~" + post.error + " px (" + post.valid + "/" + post.total +
+        " titik sah); pergeseran sejak validasi awal ~" + (post.drift != null ? post.drift + " px" : "—") + ".";
+  }
+  $("postSkip").addEventListener("click", function () {
+    if (testState.cancelPost) { testState.cancelPost(); testState.cancelPost = null; }
+    finishPostValidation(null, "dilewati pemeriksa");
+  });
+
+  $("startTest").addEventListener("click", startTest);
+  $("pauseTest").addEventListener("click", function () {
+    if (testState.paused) resumeTest(); else pauseTest();
+  });
+  $("stopTest").addEventListener("click", stopTest);
+  $("next3").addEventListener("click", function () {
+    buildResultSummary();
+    exitSession();
+    setStep(4);
+  });
+
+  // Tahap 4: hasil
+  function stimulusRows() {
+    return gazeData.filter(function (d) { return d.phase === "stimulus"; });
+  }
+  function fmtValidation(v) {
+    return v && v.error != null
+      ? v.error + " px (akurasi " + v.accuracy + " px, presisi " + v.precision + " px; " + v.valid + "/" + v.total + " titik sah)"
+      : "—";
+  }
+  function headWarnPercent() {
+    return testState.headSamples ? Math.round(100 * testState.headWarnSamples / testState.headSamples) : null;
+  }
+
+  function buildResultSummary() {
+    var stim = stimulusRows();
+    var valid = stim.filter(function (d) { return d.valid; });
+    var dur = stim.length ? ((stim[stim.length - 1].t - stim[0].t) / 1000).toFixed(1) : "0.0";
+    var fps = valid.length && dur > 0 ? Math.round(valid.length / dur) : 0;
+    // Rincian AOI (DESKRIPTIF, bukan biomarker resmi). Biomarker SPI dihitung
+    // di backend dari data mentah; ini sekadar pratinjau sebaran sampel.
+    var nSoc = 0, nGeo = 0, nOut = 0;
+    valid.forEach(function (d) {
+      if (d.aoi === "social") nSoc++;
+      else if (d.aoi === "geometric") nGeo++;
+      else nOut++;
+    });
+    var nIn = nSoc + nGeo;
+    var pct = function (n, d) { return d > 0 ? Math.round(n / d * 100) + "%" : "—"; };
+    var post = session.validationPost, fx = testState.fixation, hw = headWarnPercent();
+    var rows = [
+      ["Kode subjek", session.pid],
+      ["Usia", session.ageYears + " tahun"],
+      ["Jenis kelamin", session.sex],
+      ["Kelompok", session.group],
+      ["Sumber gaze", gazer && gazer.isReal() ? "WebGazer (kamera)" : "SIMULASI — bukan data mata asli"],
+      ["Validasi awal", fmtValidation(session.validation)],
+      ["Validasi akhir", !post ? "—" : post.skipped ? post.skipped
+        : fmtValidation(post) + "; pergeseran " + (post.drift != null ? post.drift + " px" : "—")],
+      ["Fiksasi", !fx ? "—" : fx.status + (fx.accuracy != null ? " (akurasi " + Math.round(fx.accuracy) + " px, presisi " + Math.round(fx.precision) + " px)" : "")],
+      ["Koreksi offset", gazeCorrection.source === "tidak ada" ? "tidak ada"
+        : describeShift(Math.round(gazeCorrection.x), Math.round(gazeCorrection.y)) + " (dari " + gazeCorrection.source + ")"],
+      ["Kepala bergeser", hw == null ? "—" : hw + "% sampel stimulus"],
+      ["Durasi stimulus", dur + " detik"],
+      ["Sampel gaze valid", valid.length.toLocaleString("id-ID") + " dari " + stim.length.toLocaleString("id-ID") + " (" + pct(valid.length, stim.length) + ")"],
+      ["Rata-rata sample rate", fps + " Hz"],
+      ["Sampel di AOI sosial", nSoc.toLocaleString("id-ID") + " (" + pct(nSoc, nIn) + ")"],
+      ["Sampel di AOI geometris", nGeo.toLocaleString("id-ID") + " (" + pct(nGeo, nIn) + ")"],
+      ["Sampel di luar AOI", nOut.toLocaleString("id-ID")]
+    ];
+    var dl = $("resultSummary");
+    dl.innerHTML = "";
+    rows.forEach(function (r) {
+      var div = document.createElement("div");
+      div.className = "summary-row";
+      div.innerHTML = "<dt>" + r[0] + "</dt><dd>" + r[1] + "</dd>";
+      dl.appendChild(div);
+    });
+  }
+
+  // Ringkasan + per titik satu validasi (awal/akhir) di header CSV.
+  function pushValidation(lines, key, v) {
+    lines.push("# " + key + "_titik_sah," + (v ? v.valid + "/" + v.total : ""));
+    lines.push("# " + key + "_error_px," + (v ? rnd(v.error) : ""));
+    lines.push("# " + key + "_akurasi_px," + (v ? rnd(v.accuracy) : ""));
+    lines.push("# " + key + "_presisi_px," + (v ? rnd(v.precision) : ""));
+    lines.push("# " + key + "_kepala_dx_dy_skala," + (v && v.head
+      ? [v.head.dx.toFixed(3), v.head.dy.toFixed(3), v.head.scale.toFixed(3)].join(";") : ""));
+    if (v) v.points.forEach(function (p) {
+      lines.push("# " + key + "_titik," + [p.x, p.y, p.n, rnd(p.error), rnd(p.accuracy), rnd(p.precision),
+        p.head ? p.head.dx.toFixed(3) : "", p.head ? p.head.dy.toFixed(3) : "", p.head ? p.head.scale.toFixed(3) : ""].join(";"));
+    });
+  }
+
+  function buildCsv() {
+    var lines = [];
+    var geo = (testState && testState.aoi) || aoiGeometry();
+    var g = etSession.geo, sr = testState.stageRect, fx = testState.fixation, post = session.validationPost;
+    var cam = gazer && gazer.isReal() ? gazer.cameraInfo() : null;
+    var hw = headWarnPercent();
+    lines.push("# Atensio - rekaman gaze mentah");
+    lines.push("# format_versi,2");
+    lines.push("# kode_subjek," + session.pid);
+    lines.push("# usia_tahun," + session.ageYears);
+    lines.push("# jenis_kelamin," + session.sex);
+    lines.push("# kelompok," + session.group);
+    lines.push("# tanggal," + new Date(session.ts).toISOString());
+    lines.push("# catatan," + (session.note || "").replace(/[\r\n,]/g, " "));
+    // --- Sumber & kualitas data gaze (untuk kriteria inklusi/eksklusi offline) ---
+    lines.push("# sumber_gaze," + (gazer && gazer.isReal() ? "webgazer-3.5.3" : "SIMULASI (titik acak - BUKAN data mata)"));
+    lines.push("# overlay_uji_terlihat_saat_tes," + (testState.dotVisible ? "ya" : "tidak"));
+    // --- Perangkat & geometri sesi (dikunci saat titik kalibrasi pertama) ---
+    lines.push("# layar_penuh," + (g ? (g.fs ? "ya" : "tidak") : ""));
+    lines.push("# viewport_px," + (g ? g.w + "x" + g.h : ""));
+    lines.push("# layar_px," + screen.width + "x" + screen.height);
+    lines.push("# device_pixel_ratio," + window.devicePixelRatio);
+    lines.push("# panggung_viewport_xywh," + (sr ? [rnd(sr.x), rnd(sr.y), rnd(sr.w), rnd(sr.h)].join(";") : ""));
+    lines.push("# interupsi_geometri," + etSession.interruptions);
+    lines.push("# kamera," + (cam ? cam.width + "x" + cam.height + "@" + rnd(cam.frameRate) + "fps" : ""));
+    lines.push("# webgazer," + (gazer && gazer.isReal()
+      ? "3.5.3;ridge;window=" + gazer.sampleCapacity() + ";kalman=" + (gazer.kalmanOn() ? "ya" : "tidak") : ""));
+    lines.push("# kalibrasi," + CAL_POSITIONS.length + " titik x " + CLICKS_PER_POINT + " klik");
+    // --- Posisi kepala (acuan = rata-rata saat klik kalibrasi; px gambar kamera) ---
+    lines.push("# kepala_acuan_cx_cy_iod_px," + (headRef
+      ? [headRef.cx.toFixed(1), headRef.cy.toFixed(1), headRef.iod.toFixed(1)].join(";") : ""));
+    lines.push("# kepala_ambang_geser_iod," + HEAD_SHIFT_WARN);
+    lines.push("# kepala_ambang_skala," + HEAD_SCALE_WARN);
+    lines.push("# kepala_bergeser_persen_stimulus," + (hw == null ? "" : hw));
+    // --- Validasi awal & akhir (5 titik baru, bukan titik kalibrasi) ---
+    lines.push("# validasi_buang_awal_ms," + VAL_SETTLE_MS);
+    lines.push("# validasi_titik_format,x;y;n;error_px;akurasi_px;presisi_px;kepala_dx;kepala_dy;kepala_skala");
+    pushValidation(lines, "validasi", session.validation);
+    lines.push("# validasi_akhir_status," + (!post ? "tidak dijalankan" : post.skipped ? post.skipped : "selesai"));
+    pushValidation(lines, "validasi_akhir", post && !post.skipped ? post : null);
+    lines.push("# validasi_akhir_pergeseran_px," + (post && post.drift != null ? post.drift : ""));
+    // --- Fiksasi sebelum stimulus ---
+    lines.push("# fiksasi_status," + (fx ? fx.status : "tidak dijalankan"));
+    lines.push("# fiksasi_target_xy," + (fx ? rnd(fx.x) + ";" + rnd(fx.y) : ""));
+    lines.push("# fiksasi_n," + (fx ? fx.n : ""));
+    lines.push("# fiksasi_akurasi_px," + (fx ? rnd(fx.accuracy) : ""));
+    lines.push("# fiksasi_presisi_px," + (fx ? rnd(fx.precision) : ""));
+    lines.push("# fiksasi_offset_xy_px," + (fx && fx.offsetX != null ? rnd(fx.offsetX) + ";" + rnd(fx.offsetY) : ""));
+    lines.push("# fiksasi_konfirmasi_t_ms," + (fx && fx.confirmT != null ? fx.confirmT : ""));
+    // --- Koreksi offset yang dipakai untuk stage_x/stage_y/aoi saat stimulus ---
+    lines.push("# koreksi_sumber," + gazeCorrection.source);
+    lines.push("# koreksi_gaze_x_px," + rnd(gazeCorrection.x));
+    lines.push("# koreksi_gaze_y_px," + rnd(gazeCorrection.y));
+    lines.push("# koreksi_gaze_diterapkan," + (gazeCorrection.source !== "tidak ada" ? "ya" : "tidak"));
+    lines.push("# catatan_koordinat,gaze_x/gaze_y mentah; stage_x/stage_y/aoi memakai koreksi yang aktif saat " +
+      "sampel diambil (baris fiksasi: koreksi validasi awal; baris stimulus: koreksi_sumber)");
+    // --- Geometri AOI (px, relatif panggung video). Dipakai backend untuk
+    //     memetakan gaze -> AOI dan menghitung SPI/TFF/fiksasi/dll. ---
+    lines.push("# aoi_koordinat,relatif_panggung_video_px");
+    lines.push("# panggung_lebar," + geo.stageW);
+    lines.push("# panggung_tinggi," + geo.stageH);
+    lines.push("# aoi_sosial_sisi," + AOI_SIDE.social);
+    lines.push("# aoi_sosial_xywh," + geo.social.x + ";" + geo.social.y + ";" + geo.social.w + ";" + geo.social.h);
+    lines.push("# aoi_geometris_xywh," + geo.geometric.x + ";" + geo.geometric.y + ";" + geo.geometric.w + ";" + geo.geometric.h);
+    lines.push("");
+    // t_ms = sejak mulai tes tanpa jeda; wg_ms = elapsedTime WebGazer (sejak begin,
+    // diambil setelah frame kamera ditangkap); valid=0 -> wajah/prediksi tidak ada.
+    // head_dx/head_dy/head_scale = pose kepala relatif acuan kalibrasi.
+    lines.push("t_ms,wg_ms,fase,video_time_s,valid,gaze_x,gaze_y,stage_x,stage_y,aoi,head_dx,head_dy,head_scale");
+    gazeData.forEach(function (d) {
+      lines.push([d.t, d.wg, d.phase, d.videoTime, d.valid, d.x, d.y, d.sx, d.sy, d.aoi, d.hdx, d.hdy, d.hs].join(","));
+    });
+    return lines.join("\n");
+  }
+
+  // Export CSV sebagai file. Jalan normal saat file dibuka langsung di Chrome.
+  // Kalau browser menolak unduhan (mis. mode tertentu), jatuh ke modal salin-manual.
+  function downloadCsv(csv, filename) {
+    try {
+      var blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
+      var url = URL.createObjectURL(blob);
+      var a = document.createElement("a");
+      a.href = url;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      setTimeout(function () { URL.revokeObjectURL(url); }, 1500);
+      return true;
+    } catch (e) { return false; }
+  }
+
+  $("exportCsv").addEventListener("click", function () {
+    if (!gazeData.length) { toast("Belum ada data gaze untuk diekspor"); return; }
+    var csv = buildCsv();
+    var fname = (session.pid || "atensio") + "_" + new Date(session.ts).toISOString().slice(0,10) + ".csv";
+    if (downloadCsv(csv, fname)) {
+      toast("CSV diunduh: " + fname);
+    } else {
+      showCsvModal(csv, session.pid);
+    }
+  });
+
+  function showCsvModal(csv, pid) {
+    var existing = $("csvModal");
+    if (existing) existing.remove();
+    var modal = document.createElement("div");
+    modal.id = "csvModal";
+    modal.style.cssText = "position:fixed;inset:0;z-index:200;display:grid;place-items:center;background:rgba(0,0,0,.5);padding:20px;";
+    modal.innerHTML =
+      '<div style="background:var(--surface);border:1px solid var(--border);border-radius:14px;max-width:560px;width:100%;padding:22px;box-shadow:var(--shadow-lg);">' +
+        '<h3 style="font-family:var(--font-display);font-size:18px;margin-bottom:6px;">Data CSV</h3>' +
+        '<p style="color:var(--fg-muted);font-size:13.5px;margin:0 0 12px;">Salin teks ini dan simpan sebagai <code>' + escapeHtml(pid) + '.csv</code>.</p>' +
+        '<textarea readonly style="width:100%;height:200px;font-family:ui-monospace,monospace;font-size:12px;padding:10px;border:1px solid var(--border);border-radius:10px;background:var(--surface-2);color:var(--fg);resize:vertical;"></textarea>' +
+        '<div style="display:flex;gap:10px;justify-content:flex-end;margin-top:14px;">' +
+          '<button class="btn btn--ghost" id="csvClose">Tutup</button>' +
+          '<button class="btn btn--primary" id="csvCopy">Salin</button>' +
+        '</div>' +
+      '</div>';
+    document.body.appendChild(modal);
+    modal.querySelector("textarea").value = csv;
+    $("csvClose").addEventListener("click", function () { modal.remove(); });
+    modal.addEventListener("click", function (e) { if (e.target === modal) modal.remove(); });
+    $("csvCopy").addEventListener("click", function () {
+      var ta = modal.querySelector("textarea");
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(csv).then(function () { toast("CSV disalin"); })
+          .catch(function () { ta.select(); toast("Pilih teks lalu salin manual"); });
+      } else {
+        ta.select(); toast("Pilih teks lalu salin manual");
+      }
+    });
+  }
+
+  $("saveResult").addEventListener("click", function () {
+    if (!session) return;
+    var stim = stimulusRows();
+    var dur = stim.length ? +((stim[stim.length - 1].t - stim[0].t) / 1000).toFixed(1) : 0;
+    var entry = {
+      id: "s_" + session.ts,
+      pid: session.pid,
+      ageYears: session.ageYears,
+      ageUnit: "years",
+      sex: session.sex,
+      group: session.group,
+      note: session.note,
+      ts: session.ts,
+      duration: dur,
+      samples: stim.filter(function (d) { return d.valid; }).length,
+      csv: buildCsv()
+    };
+    var hist = loadHistory();
+    hist.unshift(entry);
+    saveHistory(hist);
+    bumpTotal();
+    toast("Sesi disimpan ke riwayat");
+    $("saveResult").disabled = true;
+    $("saveResult").textContent = "✓ Tersimpan";
+  });
+
+  $("restartScreening").addEventListener("click", function () {
+    $("saveResult").disabled = false;
+    $("saveResult").textContent = "Simpan ke riwayat";
+    $("startTest").textContent = "▶ Mulai tes";
+    startNewScreening();
+    toast("Sesi baru dimulai");
+  });
+
+  // ---------- History ----------
+  function renderHistory() {
+    var hist = loadHistory();
+    var wrap = $("historyWrap");
+    if (!hist.length) {
+      wrap.innerHTML =
+        '<div class="empty-state">' +
+          '<svg width="46" height="46" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3v5h5"/><path d="M3.05 13A9 9 0 1 0 6 5.3L3 8"/><path d="M12 7v5l4 2"/></svg>' +
+          '<p style="font-weight:600;color:var(--fg);">Belum ada sesi tersimpan</p>' +
+          '<p>Sesi yang kamu simpan akan muncul di sini.</p>' +
+        '</div>';
+      return;
+    }
+    var html = '<table class="history"><thead><tr>' +
+      '<th>Kode subjek</th><th>Tanggal</th><th>Usia</th><th>Kelompok</th><th>Durasi</th><th>Sampel</th><th></th>' +
+      '</tr></thead><tbody>';
+    hist.forEach(function (h) {
+      var badgeClass = "badge--none", badgeText = h.group;
+      if (/^ASD/.test(h.group)) { badgeClass = "badge--asd"; badgeText = "ASD"; }
+      else if (/^TD/.test(h.group)) { badgeClass = "badge--td"; badgeText = "TD"; }
+      else { badgeText = "—"; }
+      html += '<tr>' +
+        '<td style="font-weight:600;">' + escapeHtml(h.pid) + '</td>' +
+        '<td style="color:var(--fg-muted);">' + fmtDate(h.ts) + '</td>' +
+        '<td>' + h.ageYears + (h.ageUnit === "years" ? ' tahun' : ' bln') + '</td>' +
+        '<td><span class="badge ' + badgeClass + '">' + badgeText + '</span></td>' +
+        '<td>' + h.duration + 's</td>' +
+        '<td style="font-variant-numeric:tabular-nums;">' + (h.samples || 0).toLocaleString("id-ID") + '</td>' +
+        '<td style="text-align:right;white-space:nowrap;">' +
+          '<button class="icon-btn" data-csv="' + h.id + '">CSV</button> ' +
+          '<button class="icon-btn icon-btn--danger" data-del="' + h.id + '">Hapus</button>' +
+        '</td>' +
+      '</tr>';
+    });
+    html += '</tbody></table>';
+    wrap.innerHTML = html;
+
+    qsa("[data-csv]", wrap).forEach(function (b) {
+      b.addEventListener("click", function () {
+        var h = loadHistory().filter(function (x) { return x.id === b.getAttribute("data-csv"); })[0];
+        if (!h) return;
+        // Jangan sentuh `session`: bisa jadi sesi aktif yang belum diekspor.
+        var fname = (h.pid || "atensio") + "_" + new Date(h.ts).toISOString().slice(0,10) + ".csv";
+        if (downloadCsv(h.csv, fname)) { toast("CSV diunduh: " + fname); }
+        else { showCsvModal(h.csv, h.pid); }
+      });
+    });
+    qsa("[data-del]", wrap).forEach(function (b) {
+      b.addEventListener("click", function () {
+        var id = b.getAttribute("data-del");
+        var hist2 = loadHistory().filter(function (x) { return x.id !== id; });
+        saveHistory(hist2);
+        renderHistory();
+        toast("Sesi dihapus");
+      });
+    });
+  }
+
+  function escapeHtml(s) {
+    return String(s).replace(/[&<>"']/g, function (c) {
+      return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c];
+    });
+  }
+
+  // ---------- Settings: WebGazer ----------
+  (function initWgSettings() {
+    $("setShowVideo").checked = wgPrefs.showVideo;
+    $("setShowDot").checked = wgPrefs.showDot;
+
+    // Status: real vs simulasi
+    var st = $("wgStatus");
+    if (gazer && gazer.isReal()) {
+      st.textContent = "webgazer.js ter-load (siap)";
+      st.style.color = "var(--good)";
+    } else {
+      st.textContent = "mode simulasi (webgazer.js tidak ter-load)";
+      st.style.color = "var(--warn)";
+    }
+
+    $("setShowVideo").addEventListener("change", function () {
+      wgPrefs.showVideo = this.checked;
+      writePref("atensio_wg_showvideo", this.checked);
+      // Pratinjau hanya boleh tampil di fase atur posisi, tidak saat titik/validasi/tes.
+      if (gazer && currentStep === 2 && calState.phase === "position") gazer.showVideo(this.checked);
+    });
+    $("setShowDot").addEventListener("change", function () {
+      wgPrefs.showDot = this.checked;   // berlaku mulai rekaman berikutnya
+      writePref("atensio_wg_showdot", this.checked);
+    });
+
+    $("clearCalib").addEventListener("click", function () {
+      if ($("clearCalib").dataset.confirm === "1") {
+        var ok = gazer ? gazer.clearData() : false;
+        $("clearCalib").dataset.confirm = "0";
+        $("clearCalib").textContent = "Hapus kalibrasi";
+        toast(ok ? "Data kalibrasi dihapus" : "Tidak ada data kalibrasi untuk dihapus");
+      } else {
+        $("clearCalib").dataset.confirm = "1";
+        $("clearCalib").textContent = "Klik lagi untuk konfirmasi";
+        setTimeout(function () {
+          $("clearCalib").dataset.confirm = "0";
+          $("clearCalib").textContent = "Hapus kalibrasi";
+        }, 3500);
+      }
+    });
+  })();
+
+  // ---------- Settings: riwayat ----------
+  $("clearAll").addEventListener("click", function () {
+    if ($("clearAll").dataset.confirm === "1") {
+      saveHistory([]);
+      $("clearAll").dataset.confirm = "0";
+      $("clearAll").textContent = "Hapus semua";
+      toast("Semua riwayat dihapus");
+      renderHistory();
+    } else {
+      $("clearAll").dataset.confirm = "1";
+      $("clearAll").textContent = "Klik lagi untuk konfirmasi";
+      setTimeout(function () {
+        $("clearAll").dataset.confirm = "0";
+        $("clearAll").textContent = "Hapus semua";
+      }, 3500);
+    }
+  });
+
+  // Lepas kamera saat halaman ditutup.
+  window.addEventListener("beforeunload", function () {
+    if (gazer && gazer.isStarted()) { try { gazer.end(); } catch (e) {} }
+  });
+
+  // ---------- Init ----------
+  showPage("screening");   // halaman awal = alur screening (tahap 1)
+})();
