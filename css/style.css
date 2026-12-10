@@ -279,22 +279,41 @@ code { font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: .88em;
   position: relative; width: 100%; aspect-ratio: 16 / 9; max-width: 100%;
   background: var(--surface-2); border: 1px solid var(--border); border-radius: var(--radius); overflow: hidden;
 }
-.cal-point {
-  position: absolute; width: 26px; height: 26px; border-radius: 50%;
-  background: var(--accent); border: 3px solid var(--surface);
-  box-shadow: 0 2px 8px rgba(0,0,0,.18); transform: translate(-50%, -50%); cursor: pointer;
-  transition: transform .12s, background .2s, opacity .2s; display: grid; place-items: center;
-  color: #fff; font-size: 10px; font-weight: 700;
+/* Target kalibrasi & validasi: maskot emoji besar yang berpindah satu per satu
+   (menarik perhatian anak). Koordinat latih/validasi = PUSAT maskot yang
+   dihitung dari persen panggung di app.js, bukan dari posisi animasinya, jadi
+   gerak melayang/pop di bawah tidak mengubah data. */
+.cal-mascot {
+  --m: clamp(88px, 7.5vw, 140px);
+  --fill: 0;
+  position: absolute; width: var(--m); height: var(--m); border-radius: 50%;
+  transform: translate(-50%, -50%);
+  display: grid; place-items: center; padding: 0; border: none;
+  font-size: calc(var(--m) * .6); line-height: 1; user-select: none; cursor: pointer;
+  background: radial-gradient(circle at 50% 42%, #fff, color-mix(in srgb, var(--accent) 22%, #fff));
+  box-shadow: 0 0 0 calc(6px + 10px * var(--fill)) color-mix(in srgb, var(--accent) 35%, transparent),
+              0 8px 22px rgba(0,0,0,.22);
+  transition: left .45s cubic-bezier(.34,1.56,.64,1), top .45s cubic-bezier(.34,1.56,.64,1), box-shadow .2s;
+  animation: calFloat 2.4s ease-in-out infinite;
+  z-index: 6;
 }
-.cal-point:hover { transform: translate(-50%, -50%) scale(1.15); }
-.cal-point.filling { background: var(--warm); }
-.cal-point.done { background: var(--good); opacity: .5; }
-.cal-point.validating {
-  background: var(--warm); opacity: 1;
-  box-shadow: 0 0 0 6px color-mix(in srgb, var(--warm) 30%, transparent), 0 2px 8px rgba(0,0,0,.2);
-  animation: pulse 1s ease-in-out infinite;
+.cal-mascot:hover { filter: brightness(1.05); }
+/* Masih berpindah / mata anak belum sampai: klik diabaikan (lihat CAL_SETTLE_MS). */
+.cal-mascot.is-moving { cursor: progress; }
+.cal-mascot.pop { animation: calPop .45s cubic-bezier(.34,1.8,.64,1), calFloat 2.4s ease-in-out .45s infinite; }
+.cal-mascot.wiggle { animation: calWiggle .4s ease, calFloat 2.4s ease-in-out .4s infinite; }
+/* Validasi: hanya ditatap, tidak diklik. */
+.cal-mascot--validate {
+  pointer-events: none; cursor: default;
+  background: radial-gradient(circle at 50% 42%, #fff, color-mix(in srgb, var(--warm) 25%, #fff));
+  box-shadow: 0 0 0 10px color-mix(in srgb, var(--warm) 35%, transparent), 0 8px 22px rgba(0,0,0,.22);
 }
-@keyframes pulse { 0%,100% { transform: translate(-50%,-50%) scale(1); } 50% { transform: translate(-50%,-50%) scale(1.25); } }
+@keyframes calFloat { 0%,100% { translate: 0 -6px; } 50% { translate: 0 6px; } }
+@keyframes calPop { 0% { scale: .2; } 70% { scale: 1.18; } 100% { scale: 1; } }
+@keyframes calWiggle { 0%,100% { rotate: 0deg; } 25% { rotate: -12deg; } 75% { rotate: 12deg; } }
+@media (prefers-reduced-motion: reduce) {
+  .cal-mascot, .cal-mascot.pop, .cal-mascot.wiggle { animation: none; transition: left .2s, top .2s; }
+}
 .cal-overlay { position: absolute; inset: 0; display: grid; place-items: center; text-align: center; padding: 24px; pointer-events: none; }
 .cal-overlay__inner { max-width: 46ch; pointer-events: auto; }
 .cal-overlay__inner h3 { font-size: 19px; }
@@ -435,7 +454,10 @@ table.history tr:last-child td { border-bottom: none; }
   pointer-events: none;
   z-index: 2;
 }
-#webgazerFaceFeedbackBox { border-color: var(--accent) !important; }
+/* Kotak umpan balik wajah: JANGAN timpa warna border-nya. WebGazer sendiri
+   mewarnainya hijau (kedua mata di dalam kotak) atau merah (di luar) — itu
+   satu-satunya indikator posisi wajah bagi pemeriksa di fase atur posisi. */
+#webgazerFaceFeedbackBox { border-width: 3px !important; }
 #webgazerGazeDot { z-index: 81 !important; }
 
 @media (max-width: 560px) {
@@ -482,15 +504,12 @@ table.history tr:last-child td { border-bottom: none; }
 .aoi-label--left { left: 12px; }
 .aoi-label--right { right: 12px; }
 
-/* ===== Target validasi & fiksasi ===== */
-.val-point {
-  position: absolute; width: 26px; height: 26px; border-radius: 50%; z-index: 6;
-  background: var(--warm); border: 3px solid #fff; pointer-events: none;
-  box-shadow: 0 0 0 6px color-mix(in srgb, var(--warm) 30%, transparent), 0 2px 8px rgba(0,0,0,.2);
-  transform: translate(-50%, -50%); animation: pulse 1s ease-in-out infinite;
-}
+/* ===== Target validasi & fiksasi =====
+   Target validasi (.val-point) memakai tampilan maskot (.cal-mascot--validate).
+   Target fiksasi tetap berbentuk lingkaran sasaran: pusatnya jelas, karena
+   offset koreksi dihitung terhadap titik pusat itu. */
 .fix-target {
-  position: absolute; left: 50%; top: 50%; width: 56px; height: 56px; border-radius: 50%; z-index: 6;
+  position: absolute; left: 50%; top: 50%; width: clamp(64px, 5vw, 96px); height: clamp(64px, 5vw, 96px); border-radius: 50%; z-index: 6;
   background: radial-gradient(circle, #fff 0 16%, #f2b45b 17% 40%, #fff 41% 50%, #7fb3e0 51% 100%);
   transform: translate(-50%, -50%); animation: fix-pulse 1.2s ease-in-out infinite; pointer-events: none;
 }
@@ -499,6 +518,22 @@ table.history tr:last-child td { border-bottom: none; }
 .video-stage.is-calib > :not(.val-point):not(.fix-target) { visibility: hidden; }
 .et-notice { color: var(--warn); font-weight: 600; font-size: 13px; margin: 4px 2px 0; }
 .et-notice:empty { display: none; }
+
+/* ===== Mode developer (uji coba alat) ===== */
+.dev-canvas { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; z-index: 7; }
+.dev-line {
+  margin: 3px 2px 0; font: 500 11.5px/1.35 ui-monospace, SFMono-Regular, Consolas, monospace;
+  color: #7fb3e0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.dev-line:empty { display: none; }
+.dev-warn {
+  margin: 18px 0 0; padding: 10px 14px; border-radius: var(--radius-sm); font-size: 13px; font-weight: 500;
+  color: var(--warn); background: color-mix(in srgb, var(--warn) 12%, transparent);
+  border: 1px solid color-mix(in srgb, var(--warn) 35%, transparent);
+}
+/* Pengingat di bilah kontrol bahwa mode developer menyala. */
+body.dev-mode.et-session .screen-view > .card { border-top: 2px solid #f2b45b; }
+body.et-session .btn--dev { color: #f2b45b; border-color: #5a4630; }
 
 /* ===== Sesi pengukuran (layar penuh) =====
    Kalibrasi, validasi, fiksasi, dan stimulus memakai panggung yang SAMA: 16:9

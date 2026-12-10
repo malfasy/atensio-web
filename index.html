@@ -130,6 +130,7 @@
                   <textarea id="pnote" placeholder="Kondisi anak, pencahayaan ruangan, catatan pemeriksa…"></textarea>
                 </div>
               </div>
+              <p class="dev-warn" id="devWarn" hidden>Mode developer aktif: titik pandangan & garis AOI tampil saat stimulus. Matikan di Pengaturan sebelum mengambil data anak.</p>
               <div class="form-actions">
                 <button type="button" class="btn btn--ghost" id="cancel1">Batal</button>
                 <button type="submit" class="btn btn--primary">Lanjut ke kalibrasi →</button>
@@ -143,7 +144,7 @@
           <div class="page-head">
             <div class="eyebrow">Tahap 2 dari 4</div>
             <h1>Kalibrasi eye-tracking</h1>
-            <p>Sesi berjalan dalam layar penuh. Atur posisi duduk anak dulu, lalu anak menatap setiap titik sementara pemeriksa mengklik titiknya 5 kali, sampai ke-15 titik selesai. Validasi lalu mengukur error di 5 titik <em>baru</em> (bukan titik kalibrasi). Target ≤ 180 px; bila di atasnya, boleh diulang atau dilanjutkan saja.</p>
+            <p>Sesi berjalan dalam layar penuh. Atur posisi duduk anak dulu, lalu sebuah gambar (maskot) muncul bergantian di 15 posisi. Saat anak menatap gambar, pemeriksa mengklik gambarnya (atau menekan Spasi) 5 kali. Validasi lalu mengukur error di 5 posisi <em>baru</em> (bukan posisi kalibrasi). Target ≤ 180 px; bila di atasnya, boleh diulang atau dilanjutkan saja.</p>
           </div>
           <div class="card card--pad">
             <div class="cal-stage" id="calStage">
@@ -163,11 +164,13 @@
             <div class="hud-text">
               <p id="calStatus" class="status-line"></p>
               <p id="calNotice" class="et-notice"></p>
+              <p id="calDev" class="dev-line"></p>
             </div>
             <div class="form-actions">
               <button type="button" class="btn btn--ghost" id="back2">← Kembali</button>
               <button type="button" class="btn btn--primary" id="calBeginPoints" hidden>Mulai titik kalibrasi →</button>
               <button type="button" class="btn btn--ghost" id="recal" hidden>Ulangi kalibrasi</button>
+              <button type="button" class="btn btn--ghost btn--dev" id="devPlay" hidden>👁 Uji gaze</button>
               <button type="button" class="btn btn--primary" id="next2" disabled>Lanjut ke screening →</button>
             </div>
           </div>
@@ -199,6 +202,7 @@
             <div class="hud-text">
               <p id="testStatus" class="status-line"></p>
               <p id="testNotice" class="et-notice"></p>
+              <p id="testDev" class="dev-line"></p>
             </div>
             <div class="form-actions">
               <button type="button" class="btn btn--ghost" id="back3">← Kembali</button>
@@ -276,7 +280,7 @@
             <div class="setting-row__val">50–70 cm</div>
           </div>
           <div class="setting-row">
-            <div class="setting-row__text"><h4>Titik kalibrasi</h4><p>Jumlah titik yang ditatap saat kalibrasi WebGazer. 15 × 5 klik = 75 sampel; window regresi WebGazer 3.5.3 diperbesar dari 50 ke 75 supaya semua sampel dipakai.</p></div>
+            <div class="setting-row__text"><h4>Titik kalibrasi</h4><p>Maskot emoji muncul bergantian di 15 posisi; tiap posisi diklik (atau Spasi) 5 kali saat anak menatapnya, mulai 0,8 dtk setelah maskot berhenti. 15 × 5 klik = 75 sampel di pusat posisi; window regresi WebGazer 3.5.3 diperbesar dari 50 ke 75 supaya semua sampel dipakai.</p></div>
             <div class="setting-row__val">15 titik · 5 klik</div>
           </div>
           <div class="setting-row">
@@ -284,7 +288,7 @@
             <div class="setting-row__val">≤ 180 px</div>
           </div>
           <div class="setting-row">
-            <div class="setting-row__text"><h4>Validasi akurasi</h4><p>5 titik baru (bukan titik kalibrasi), 2,5 dtk per titik, 1 dtk pertama dibuang. Diulang setelah stimulus untuk mengukur pergeseran selama sesi.</p></div>
+            <div class="setting-row__text"><h4>Validasi akurasi</h4><p>Maskot di 5 posisi baru (bukan posisi kalibrasi), 2,5 dtk per posisi, 1 dtk pertama dibuang. Diulang setelah stimulus untuk mengukur pergeseran selama sesi.</p></div>
             <div class="setting-row__val">5 titik · awal & akhir</div>
           </div>
           <div class="setting-row">
@@ -316,8 +320,8 @@
             <label class="switch"><input type="checkbox" id="setShowVideo"><span class="switch__track"></span></label>
           </div>
           <div class="setting-row">
-            <div class="setting-row__text"><h4>Tampilkan titik pandangan</h4><p>Menampilkan titik prediksi gaze dan garis AOI di panggung saat stimulus. Posisi panggung/AOI memakai koreksi offset dari fiksasi (atau dari validasi awal bila fiksasi tidak sah); koordinat gaze mentah tetap dicatat. Hanya untuk uji coba: anak cenderung mengikuti titik, jadi matikan saat pengambilan data. Statusnya dicatat di CSV.</p></div>
-            <label class="switch"><input type="checkbox" id="setShowDot"><span class="switch__track"></span></label>
+            <div class="setting-row__text"><h4>Mode developer</h4><p>Untuk menguji alat, bukan untuk pengambilan data anak. Setelah validasi tampil peta hasilnya (target, prediksi tiap sampel, bias per titik) dan tombol <strong>Uji gaze</strong>: titik pandangan langsung di layar beserta jaraknya ke kursor dan ke 9 titik acuan (klik di sana tidak melatih model). Saat stimulus tampil titik pandangan + garis AOI (memakai koreksi offset aktif; koordinat mentah tetap dicatat). Bilah kontrol menampilkan data langsung: koordinat, Hz, wajah, pose kepala, sampel model. Model, kalibrasi, dan angka validasi tidak berubah; status titik saat stimulus dicatat di CSV.</p></div>
+            <label class="switch"><input type="checkbox" id="setDevMode"><span class="switch__track"></span></label>
           </div>
           <div class="setting-row">
             <div class="setting-row__text"><h4>Hapus data kalibrasi</h4><p>Menghapus model kalibrasi dari memori dan penyimpanan browser (<code>clearData</code>), termasuk sisa data versi lama. Tiap kalibrasi baru sudah otomatis mulai dari nol.</p></div>

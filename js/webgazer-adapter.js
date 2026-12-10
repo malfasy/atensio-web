@@ -293,6 +293,7 @@
     offGaze: offGaze,
     recordClick: recordClick,
     sampleCapacity: sampleCapacity,
+    sampleCount: sampleCount,
     clearData: clearData,
     showVideo: showVideo,
     showPredictionPoints: showPredictionPoints,

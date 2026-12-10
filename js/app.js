@@ -18,11 +18,12 @@
   var gazer = (window.Atensio && window.Atensio.gazer) || null;
 
   // Preferensi WebGazer (dibaca dari localStorage, diatur di Pengaturan).
-  // Titik gaze default MATI: anak cenderung mengikuti titik yang bergerak.
   var wgPrefs = {
-    showVideo: readPref("atensio_wg_showvideo", true),
-    showDot: readPref("atensio_wg_showdot", false)
+    showVideo: readPref("atensio_wg_showvideo", true)
   };
+  // Mode developer (uji coba alat oleh peneliti): default MATI, karena anak
+  // cenderung mengikuti titik pandangan yang bergerak. Lihat "MODE DEVELOPER".
+  var devMode = readPref("atensio_devmode", false);
   function readPref(key, def) {
     try { var v = localStorage.getItem(key); return v === null ? def : v === "1"; }
     catch (e) { return def; }
@@ -210,6 +211,7 @@
 
   // Hentikan pengukuran yang sedang berjalan saat geometri berubah.
   function interruptMeasurement() {
+    closePlayground();   // model hanya berlaku di geometri kalibrasi
     if (currentStep === 2 && (calState.phase === "collect" || calState.phase === "validate")) {
       etSession.interruptions++;
       abortCalibration();
@@ -261,11 +263,14 @@
     for (var i = 1; i <= 4; i++) {
       $("view-" + i).hidden = (i !== n);
     }
+    updateDevUI();
   }
 
   function startNewScreening() {
     abortCalibration();
     resetTestUI();
+    devState.valMap = null;
+    clearDevCanvas($("calStage"));
     exitSession();
     etSession.geo = null;
     etSession.interruptions = 0;
@@ -398,14 +403,28 @@
     gazer.showPredictionPoints(false);
   }
 
-  function calInstruction() {
-    return gazer && gazer.isReal()
-      ? "Klik tiap titik " + CLICKS_PER_POINT + "x sambil anak menatapnya. Pertahankan posisi duduk anak."
-      : "Mode simulasi (webgazer.js tidak ter-load). Klik tiap titik " + CLICKS_PER_POINT + "x.";
+  // Target kalibrasi & validasi = maskot emoji besar, satu per satu (menarik
+  // perhatian anak). Ukuran & animasinya hanya tampilan: titik data latih dan
+  // titik acuan validasi selalu PUSAT posisi target (stagePointXY).
+  var CAL_MASCOTS = ["🦋","⭐","🐥","🎈","🐠","🌈","🦄","🍭","🐞","🚀","🌸","🐙","🎀","🦊","🍉"];
+  var VAL_MASCOTS = ["🐶","🐱","🐼","🐸","🐵"];
+  // Setelah maskot pindah ke titik baru: animasi pindah (450 ms) + waktu mata
+  // anak menyusul. Klik/Spasi sebelum itu diabaikan, supaya sampel tidak diambil
+  // saat mata masih bergerak menuju target.
+  var CAL_SETTLE_MS = 800;
+
+  function calInstruction(i, clicks) {
+    var where = i != null
+      ? " Titik " + (i + 1) + "/" + CAL_POSITIONS.length + ", klik " + (clicks || 0) + "/" + CLICKS_PER_POINT + "."
+      : "";
+    return (gazer && gazer.isReal()
+      ? "Saat anak MENATAP gambar, klik gambarnya (atau tekan Spasi) " + CLICKS_PER_POINT + "x. Pertahankan posisi duduk anak."
+      : "Mode simulasi (webgazer.js tidak ter-load). Klik gambarnya (atau Spasi) " + CLICKS_PER_POINT + "x.") + where;
   }
 
   function clearCalPoints() {
-    qsa(".cal-point", $("calStage")).forEach(function (p) { p.remove(); });
+    calState.recordCurrent = null;
+    qsa(".cal-mascot", $("calStage")).forEach(function (p) { p.remove(); });
   }
   function clearValPoints(stage) {
     qsa(".val-point", stage).forEach(function (p) { p.remove(); });
@@ -417,53 +436,90 @@
     return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
   }
 
+  // Koordinat viewport dari posisi persen di dalam panggung. Dipakai sebagai
+  // target latih & validasi: tidak terpengaruh animasi pindah/melayang/pop
+  // maskot, jadi selalu tepat di pusat posisi target.
+  function stagePointXY(stage, pct) {
+    var r = stage.getBoundingClientRect();
+    return { x: r.left + pct[0] / 100 * r.width, y: r.top + pct[1] / 100 * r.height };
+  }
+
   function describeShift(x, y) {
     return (x > 0 ? "geser kanan " : x < 0 ? "geser kiri " : "horizontal ") + Math.abs(x) + " px, " +
       (y > 0 ? "turun " : y < 0 ? "naik " : "vertikal ") + Math.abs(y) + " px";
   }
 
+  // Satu maskot berpindah ke 15 posisi berurutan. Tiap klik maskot (atau Spasi)
+  // = 1 sampel latih recordScreenPosition() di PUSAT posisi target. Klik baru
+  // dihitung kalau sampelnya benar-benar masuk model (wajah/mata terdeteksi).
   function buildCalPoints(onAllDone) {
     clearCalPoints();
     calState.done = 0;
     calState.phase = "collect";
     $("calDone").textContent = "0";
     $("calErr").textContent = "—";
-    CAL_POSITIONS.forEach(function (pos, idx) {
-      var pt = document.createElement("button");
-      pt.className = "cal-point";
-      pt.style.left = pos[0] + "%";
-      pt.style.top = pos[1] + "%";
-      pt.dataset.idx = idx;
-      pt.setAttribute("aria-label", "Titik kalibrasi " + (idx + 1));
-      var clicks = 0;
-      pt.addEventListener("click", function () {
-        if (pt.classList.contains("done")) return;
-        // Daftarkan posisi layar sebenarnya sebagai data latih WebGazer.
-        // Klik baru dihitung kalau sampelnya benar-benar masuk model.
-        var vp = pointViewportXY(pt);
-        if (gazer && !gazer.recordClick(vp.x, vp.y)) {
-          $("calStatus").textContent = "Klik tidak terekam: wajah/mata anak tidak terdeteksi kamera. " +
-            "Pastikan wajah terlihat jelas, lalu klik titik ini lagi.";
-          return;
-        }
-        $("calStatus").textContent = calInstruction();
-        clicks++;
-        pt.classList.add("filling");
-        pt.textContent = clicks;
-        pt.style.opacity = String(0.4 + 0.6 * (clicks / CLICKS_PER_POINT));
-        if (clicks >= CLICKS_PER_POINT) {
-          pt.classList.remove("filling");
-          pt.classList.add("done");
-          pt.textContent = "";
-          pt.style.opacity = "";
-          calState.done++;
-          $("calDone").textContent = calState.done;
-          if (calState.done === CAL_POSITIONS.length) onAllDone();
-        }
-      });
-      $("calStage").appendChild(pt);
-    });
+    var stage = $("calStage");
+    var mascot = document.createElement("button");
+    mascot.type = "button";
+    mascot.className = "cal-mascot";
+    mascot.tabIndex = -1;   // tidak pernah fokus: Spasi tidak boleh ikut "mengeklik" tombol ini
+    mascot.addEventListener("mousedown", function (e) { e.preventDefault(); });
+    stage.appendChild(mascot);
+    var idx = 0, clicks = 0, readyAt = 0;
+
+    function placeAt(i) {
+      clicks = 0;
+      readyAt = performance.now() + CAL_SETTLE_MS;
+      mascot.textContent = CAL_MASCOTS[i % CAL_MASCOTS.length];
+      mascot.setAttribute("aria-label", "Titik kalibrasi " + (i + 1));
+      mascot.style.left = CAL_POSITIONS[i][0] + "%";
+      mascot.style.top = CAL_POSITIONS[i][1] + "%";
+      mascot.style.setProperty("--fill", "0");
+      mascot.classList.add("is-moving");
+      mascot.classList.remove("pop", "wiggle"); void mascot.offsetWidth; mascot.classList.add("pop");
+      setTimeout(function () { if (idx === i) mascot.classList.remove("is-moving"); }, CAL_SETTLE_MS);
+      $("calStatus").textContent = calInstruction(i, 0);
+    }
+
+    function record() {
+      if (calState.phase !== "collect" || !mascot.isConnected) return;
+      if (performance.now() < readyAt) {
+        $("calStatus").textContent = "Tunggu sebentar — gambar baru pindah, mata anak belum sampai. " + calInstruction(idx, clicks);
+        return;
+      }
+      var vp = stagePointXY(stage, CAL_POSITIONS[idx]);
+      if (gazer && !gazer.recordClick(vp.x, vp.y)) {
+        $("calStatus").textContent = "Klik tidak terekam: wajah/mata anak tidak terdeteksi kamera. " +
+          "Pastikan wajah terlihat jelas, lalu klik gambar ini lagi.";
+        return;
+      }
+      clicks++;
+      mascot.style.setProperty("--fill", String(clicks / CLICKS_PER_POINT));
+      mascot.classList.remove("pop", "wiggle"); void mascot.offsetWidth; mascot.classList.add("wiggle");
+      $("calStatus").textContent = calInstruction(idx, clicks);
+      if (clicks < CLICKS_PER_POINT) return;
+      calState.done++;
+      $("calDone").textContent = calState.done;
+      idx++;
+      if (idx < CAL_POSITIONS.length) { placeAt(idx); return; }
+      clearCalPoints();
+      onAllDone();
+    }
+
+    mascot.addEventListener("click", record);
+    calState.recordCurrent = record;   // dipakai tombol Spasi (lihat keydown di bawah)
+    placeAt(0);
   }
+
+  // Spasi = klik maskot kalibrasi: pemeriksa bisa terus mengamati mata anak
+  // tanpa membidik gambar dengan mouse. Tahan Spasi (repeat) tidak dihitung.
+  document.addEventListener("keydown", function (e) {
+    if (e.code !== "Space" || currentStep !== 2 || !calState.recordCurrent) return;
+    e.preventDefault();
+    if (e.repeat || !$("etBlocker").hidden) return;
+    if (document.activeElement && document.activeElement !== document.body) document.activeElement.blur();
+    calState.recordCurrent();
+  });
 
   // ---------- Pemantau posisi kepala ----------
   // WebGazer hanya melihat isi potongan mata, bukan posisinya, jadi kepala yang
@@ -512,6 +568,7 @@
     if (headMon.timer) { clearInterval(headMon.timer); headMon.timer = null; }
     $("calNotice").textContent = "";
     $("testNotice").textContent = "";
+    clearDevLines();   // data langsung mode developer ikut berhenti bersama arus gaze
   }
   function meanPose(list) {
     if (!list.length) return null;
@@ -537,6 +594,7 @@
     if (gazer) {
       gazer.onGaze(function (data) {
         monitorHead(data);
+        devTap(data);
         if (!current || !data || data.x == null) return;
         var now = performance.now();
         lastGazeAt = now;
@@ -557,29 +615,31 @@
         return;
       }
       var pt = document.createElement("div");
-      pt.className = "val-point";
+      pt.className = "val-point cal-mascot cal-mascot--validate pop";
+      pt.textContent = VAL_MASCOTS[i % VAL_MASCOTS.length];
       pt.style.left = VAL_POSITIONS[i][0] + "%";
       pt.style.top = VAL_POSITIONS[i][1] + "%";
       stage.appendChild(pt);
-      current = { target: pointViewportXY(pt), onset: performance.now(), samples: [], poses: [] };
+      current = { target: stagePointXY(stage, VAL_POSITIONS[i]), onset: performance.now(), samples: [], poses: [] };
       iv = setInterval(function () {
         var elapsed = performance.now() - current.onset;
         var remain = Math.ceil((VAL_SAMPLE_MS - elapsed) / 1000);
         statusEl.textContent = label + " (" + (i + 1) + "/" + VAL_POSITIONS.length +
-          ") — TATAP titik oranye, jangan klik. " + (remain > 0 ? remain + " dtk " : "") +
+          ") — anak MENATAP gambar, jangan klik. " + (remain > 0 ? remain + " dtk " : "") +
           (performance.now() - lastGazeAt < 300 ? "• gaze terbaca" : "• menunggu gaze…");
         if (elapsed >= VAL_SAMPLE_MS) {
           clearInterval(iv);
           iv = null;
           var st = pointStats(current.target, current.samples);
           st.head = meanPose(current.poses);
+          st.samples = current.samples;   // hanya di memori, untuk peta validasi mode developer
           results.push(st);
           i++;
           nextPoint();
         }
       }, 100);
     }
-    statusEl.textContent = label + " — tatap titik oranye yang menyala…";
+    statusEl.textContent = label + " — minta anak menatap gambar yang muncul…";
     var startTimer = setTimeout(nextPoint, 800);
     return function cancel() {
       cancelled = true;
@@ -674,6 +734,9 @@
     }
     gazeCorrection = { x: valCorrection.x, y: valCorrection.y, source: valCorrection.source };
     if (session) session.validation = v;   // ikut tercatat di header CSV
+    devState.valMap = results;
+    if (devMode) drawValidationMap($("calStage"), results, "validasi");
+    updateDevUI();
     // Tidak dikunci: keputusan lanjut/ulang di tangan pemeriksa.
     $("next2").disabled = false;
     if (!valid.length) {
@@ -706,6 +769,7 @@
 
   // Hentikan percobaan kalibrasi yang sedang berjalan (titik, validasi, pratinjau).
   function abortCalibration() {
+    closePlayground();
     if (calState.cancelValidation) { calState.cancelValidation(); calState.cancelValidation = null; }
     clearCalPoints();
     clearValPoints($("calStage"));
@@ -729,6 +793,8 @@
     }
     // Tiap subjek/percobaan: WebGazer aktif, model dikosongkan, geometri dikunci ulang.
     abortCalibration();
+    devState.valMap = null;
+    clearDevCanvas($("calStage"));
     resumeTracking();
     if (gazer) gazer.clearData();
     valCorrection = { x: 0, y: 0, source: "tidak ada" };
@@ -762,6 +828,7 @@
   // HANYA sebelum titik kalibrasi.
   function startPositioning() {
     calState.phase = "position";
+    updateDevUI();
     document.body.classList.add("et-positioning");
     if (gazer) {
       gazer.showVideo(wgPrefs.showVideo);
@@ -770,8 +837,9 @@
     }
     $("calBeginPoints").hidden = false;
     $("calStatus").textContent = (gazer && gazer.isReal()
-      ? "ATUR POSISI — wajah anak di tengah kotak pratinjau (kotak hijau), jarak 50–70 cm, kamera sejajar mata. " +
-        "Posisi ini harus dipertahankan sampai tes selesai."
+      ? "ATUR POSISI — kedua mata anak di dalam kotak pratinjau sampai kotaknya HIJAU (merah = di luar kotak), " +
+        "jarak 50–70 cm, kamera sejajar mata. Setelah ini laptop/kamera jangan digeser atau dimiringkan, dan " +
+        "posisi duduk anak dipertahankan sampai tes selesai."
       : "Mode simulasi (webgazer.js tidak ter-load). Klik \"Mulai titik kalibrasi\".") +
       (document.fullscreenElement ? "" : " Layar penuh TIDAK aktif — jangan ubah ukuran jendela selama sesi.");
   }
@@ -850,6 +918,7 @@
 
   $("next2").addEventListener("click", function () {
     // (Listener mouse WebGazer sudah dilepas sejak begin(), jadi gaze murni dari mata.)
+    closePlayground();
     hideTrackerPreview();
     enterSession(function () {
       setStep(3);
@@ -905,6 +974,7 @@
     $("testStatus").textContent = "";
     $("gazeDot").style.display = "none";
     drawAoiOverlay(false);
+    clearDevCanvas($("videoStage"));
     var v = $("stimVideo");
     if (v) { try { v.pause(); } catch (e) {} }
   }
@@ -996,7 +1066,7 @@
     var rect = $("videoStage").getBoundingClientRect();
     testState.stageRect = { x: rect.left, y: rect.top, w: rect.width, h: rect.height };
     // Dikunci per rekaman & dicatat di CSV: sesi dengan overlay terlihat bisa dieksklusi.
-    testState.dotVisible = !!wgPrefs.showDot;
+    testState.dotVisible = devMode;
     testState.fixation = null;
     testState.stimStartMs = null;
     testState.headSamples = 0;
@@ -1029,6 +1099,7 @@
     var ok = !!(data && data.x != null);
     var stim = testState.phase === "stimulus";
     monitorHead(data);
+    devTap(data);
     var row = {
       t: t, wg: elapsed != null ? Math.round(elapsed) : "", phase: stim ? "stimulus" : "fiksasi",
       videoTime: stim ? videoTimeAt(t) : "", valid: ok ? 1 : 0,
@@ -1242,6 +1313,7 @@
     }
     if (session) session.validationPost = post;
     finishTestUI();
+    if (devMode && results) drawValidationMap($("videoStage"), results, "validasi akhir");
   }
   function finishTestUI() {
     testState.phase = "done";
@@ -1582,10 +1654,269 @@
     });
   }
 
+  // ======================================================================
+  // MODE DEVELOPER (uji coba alat oleh peneliti, BUKAN pengambilan data anak)
+  // ----------------------------------------------------------------------
+  // Hanya MENAMPILKAN; tidak mengubah model, sampel latih, koreksi, atau metrik:
+  //  - Bilah kontrol: data gaze langsung (koordinat mentah, koreksi, Hz, wajah,
+  //    pose kepala, sampel di model) selama validasi, fiksasi, stimulus.
+  //  - Peta validasi setelah validasi awal & akhir: target, prediksi tiap
+  //    sampel, rata-rata, bias per titik. Titik langsung sengaja TIDAK tampil
+  //    SAAT validasi: mata cenderung mengejar titik yang mengikutinya, jadi
+  //    error-nya tidak lagi jujur.
+  //  - "Uji gaze" setelah validasi: titik pandangan langsung + jejak 1 dtk +
+  //    jarak ke kursor & ke 9 titik acuan. Listener mouse WebGazer sudah dilepas
+  //    sejak begin(), jadi klik/gerak mouse di sini tidak melatih model.
+  //  - Saat stimulus: titik pandangan + garis AOI (dicatat di CSV).
+  // ======================================================================
+  var DEV_COLORS = ["#7fb3e0", "#f2b45b", "#8fd18f", "#e58fb6", "#b7a3f0"];
+  var PLAY_POSITIONS = [[10,10],[50,10],[90,10],[10,50],[50,50],[90,50],[10,90],[50,90],[90,90]];
+  var PLAY_TRAIL_MS = 1000;   // panjang jejak titik pandangan
+  var PLAY_SMOOTH_MS = 400;   // rata-rata untuk angka jarak (titiknya sendiri tanpa rata-rata)
+  var devState = { valMap: null, play: null, hzN: 0, hzT0: 0, hz: null, lineAt: 0 };
+
+  function fmtSigned(n) {
+    n = Math.round(n);
+    return (n > 0 ? "+" : n < 0 ? "−" : "") + Math.abs(n);
+  }
+
+  // Kanvas gambar mode developer di atas panggung (koordinat relatif panggung).
+  function devCanvas(stage) {
+    var c = stage.querySelector("canvas.dev-canvas");
+    if (!c) {
+      c = document.createElement("canvas");
+      c.className = "dev-canvas";
+      stage.appendChild(c);
+    }
+    var r = stage.getBoundingClientRect(), dpr = window.devicePixelRatio || 1;
+    var w = Math.round(r.width * dpr), h = Math.round(r.height * dpr);
+    if (c.width !== w || c.height !== h) { c.width = w; c.height = h; }
+    var ctx = c.getContext("2d");
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, r.width, r.height);
+    return { ctx: ctx, rect: r };
+  }
+  function clearDevCanvas(stage) {
+    var c = stage && stage.querySelector("canvas.dev-canvas");
+    if (c) c.remove();
+  }
+  function devLabel(ctx, rect, text, x, y, color) {
+    ctx.font = "600 12px Poppins, system-ui, sans-serif";
+    var w = ctx.measureText(text).width + 14;
+    x = Math.min(Math.max(x, w / 2 + 4), rect.width - w / 2 - 4);
+    y = Math.min(Math.max(y, 14), rect.height - 14);
+    ctx.fillStyle = "rgba(0,0,0,.62)";
+    ctx.fillRect(x - w / 2, y - 10, w, 20);
+    ctx.fillStyle = color || "#fff";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText(text, x, y);
+  }
+  function devCircle(ctx, x, y, rad, fill, stroke, lineW) {
+    ctx.beginPath();
+    ctx.arc(x, y, rad, 0, 2 * Math.PI);
+    if (fill) { ctx.fillStyle = fill; ctx.fill(); }
+    if (stroke) { ctx.strokeStyle = stroke; ctx.lineWidth = lineW || 2; ctx.stroke(); }
+  }
+
+  // ---------- Data langsung di bilah kontrol ----------
+  function clearDevLines() {
+    $("calDev").textContent = "";
+    $("testDev").textContent = "";
+    devState.hzN = 0;
+    devState.hzT0 = 0;
+    devState.hz = null;
+  }
+  // Dipanggil dari setiap listener gaze (validasi, fiksasi, stimulus, uji gaze).
+  function devTap(data) {
+    if (!devMode) return;
+    var now = performance.now();
+    var ok = !!(data && data.x != null);
+    if (ok) devState.hzN++;
+    if (now - devState.hzT0 >= 1000) {
+      devState.hz = devState.hzT0 ? Math.round(devState.hzN * 1000 / (now - devState.hzT0)) : null;
+      devState.hzN = 0;
+      devState.hzT0 = now;
+    }
+    if (now - devState.lineAt < 200) return;   // teks cukup diperbarui 5x/dtk
+    devState.lineAt = now;
+    var parts = ["DEV"];
+    if (!(gazer && gazer.isReal())) parts.push("SIMULASI");
+    if (ok) {
+      parts.push("gaze " + Math.round(data.x) + ", " + Math.round(data.y));
+      if (gazeCorrection.source !== "tidak ada") {
+        parts.push("koreksi " + fmtSigned(gazeCorrection.x) + ", " + fmtSigned(gazeCorrection.y));
+      }
+    } else {
+      parts.push("wajah ✗ (tidak ada prediksi)");
+    }
+    parts.push((devState.hz != null ? devState.hz : "…") + " Hz");
+    var h = ok ? headPose(data) : null;
+    if (h) parts.push("kepala geser " + headShift(h).toFixed(2) + " · skala " + h.scale.toFixed(2));
+    if (gazer && gazer.isReal()) parts.push("model " + gazer.sampleCount() + "/" + gazer.sampleCapacity() + " sampel");
+    (currentStep === 3 ? $("testDev") : $("calDev")).textContent = parts.join(" · ");
+  }
+
+  // ---------- Peta validasi ----------
+  // Per titik: lingkaran = target, titik kecil = prediksi tiap sampel (setelah
+  // 1 dtk pertama dibuang), ✕ = rata-rata prediksi, garis = bias target -> rata-rata.
+  function drawValidationMap(stage, results, title) {
+    if (!results || !results.some(function (pt) { return pt.samples; })) return;   // simulasi: tanpa sampel
+    var d = devCanvas(stage), ctx = d.ctx, r = d.rect;
+    results.forEach(function (pt, i) {
+      if (!pt.samples) return;
+      var col = DEV_COLORS[i % DEV_COLORS.length];
+      var tx = pt.x - r.left, ty = pt.y - r.top;
+      ctx.globalAlpha = 0.5;
+      pt.samples.forEach(function (s) { devCircle(ctx, s[0] - r.left, s[1] - r.top, 3, col); });
+      ctx.globalAlpha = 1;
+      if (pt.meanX != null) {
+        var mx = pt.meanX - r.left, my = pt.meanY - r.top;
+        ctx.strokeStyle = col;
+        ctx.lineWidth = 2;
+        ctx.beginPath(); ctx.moveTo(tx, ty); ctx.lineTo(mx, my); ctx.stroke();
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.moveTo(mx - 8, my - 8); ctx.lineTo(mx + 8, my + 8);
+        ctx.moveTo(mx + 8, my - 8); ctx.lineTo(mx - 8, my + 8);
+        ctx.stroke();
+      }
+      devCircle(ctx, tx, ty, 18, null, col, 3);
+      devCircle(ctx, tx, ty, 3, col);
+      devLabel(ctx, r, (i + 1) + " · " + (pt.error != null ? "error " + Math.round(pt.error) + " px"
+        : "tidak sah (" + pt.n + " sampel)"), tx, ty + 34, col);
+    });
+    (stage === $("videoStage") ? $("testDev") : $("calDev")).textContent =
+      "DEV · peta " + title + ": ○ target · titik kecil = prediksi tiap sampel · ✕ = rata-rata · garis = bias";
+  }
+
+  // ---------- Uji gaze (titik pandangan bebas setelah validasi) ----------
+  function canOpenPlayground() {
+    return devMode && currentStep === 2 && calState.phase === "done";
+  }
+  function updateDevUI() {
+    document.body.classList.toggle("dev-mode", devMode);
+    $("devWarn").hidden = !devMode;
+    $("devPlay").hidden = !canOpenPlayground();
+    if (!canOpenPlayground()) closePlayground();
+    if (!devMode) { clearDevCanvas($("calStage")); clearDevCanvas($("videoStage")); }
+  }
+  function onPlayMouse(e) {
+    if (devState.play) devState.play.mouse = { x: e.clientX, y: e.clientY };
+  }
+  function openPlayground() {
+    if (devState.play || !canOpenPlayground()) return;
+    enterSession(function () {
+      if (!canOpenPlayground() || devState.play) return;
+      if (!geometryOk()) {
+        showBlocker("Ukuran layar berbeda dari saat kalibrasi. Kembalikan ke layar penuh, atau ulangi kalibrasi.");
+        return;
+      }
+      devState.play = { stage: $("calStage"), trail: [], last: null, mouse: null };
+      document.addEventListener("mousemove", onPlayMouse);
+      resumeTracking();
+      startHeadMonitor();
+      if (gazer) gazer.onGaze(onPlayGaze);
+      $("devPlay").textContent = "✕ Tutup uji gaze";
+      $("calStatus").textContent = "UJI GAZE — lihat ke mana saja. ● = titik pandangan, ekor = 1 dtk terakhir. " +
+        "Untuk mengukur, tatap ujung kursor atau salah satu titik acuan. Klik di sini tidak melatih model.";
+      drawPlayground();
+    });
+  }
+  function closePlayground() {
+    var p = devState.play;
+    if (!p) return;
+    devState.play = null;
+    document.removeEventListener("mousemove", onPlayMouse);
+    if (gazer) gazer.offGaze();
+    stopHeadMonitor();
+    clearDevCanvas(p.stage);
+    $("devPlay").textContent = "👁 Uji gaze";
+    $("calStatus").textContent = "Uji gaze ditutup. Kalibrasi yang sama masih dipakai.";
+    if (devMode && devState.valMap) drawValidationMap(p.stage, devState.valMap, "validasi");
+  }
+  function onPlayGaze(data) {
+    var p = devState.play;
+    if (!p) return;
+    monitorHead(data);
+    devTap(data);
+    var now = performance.now();
+    if (data && data.x != null) {
+      // Koreksi yang sama dengan stage_x/stage_y saat stimulus.
+      p.last = { x: data.x + gazeCorrection.x, y: data.y + gazeCorrection.y, rawX: data.x, rawY: data.y, t: now };
+      p.trail.push(p.last);
+    }
+    while (p.trail.length && now - p.trail[0].t > PLAY_TRAIL_MS) p.trail.shift();
+    drawPlayground();
+  }
+  function drawPlayground() {
+    var p = devState.play;
+    if (!p) return;
+    var d = devCanvas(p.stage), ctx = d.ctx, r = d.rect, now = performance.now();
+    var fresh = !!p.last && now - p.last.t < 700;
+    // Angka jarak dari rata-rata PLAY_SMOOTH_MS terakhir: lebih stabil dari satu sampel.
+    var sm = null;
+    if (fresh) {
+      var recent = p.trail.filter(function (s) { return now - s.t <= PLAY_SMOOTH_MS; });
+      if (recent.length) {
+        sm = { x: 0, y: 0 };
+        recent.forEach(function (s) { sm.x += s.x - r.left; sm.y += s.y - r.top; });
+        sm.x /= recent.length;
+        sm.y /= recent.length;
+      }
+    }
+    // Titik acuan; yang terdekat ke titik pandangan disorot + jaraknya.
+    var near = null;
+    PLAY_POSITIONS.forEach(function (pct, i) {
+      var x = pct[0] / 100 * r.width, y = pct[1] / 100 * r.height;
+      var dist = sm ? Math.sqrt((sm.x - x) * (sm.x - x) + (sm.y - y) * (sm.y - y)) : Infinity;
+      if (!near || dist < near.dist) near = { i: i, x: x, y: y, dist: dist };
+    });
+    PLAY_POSITIONS.forEach(function (pct, i) {
+      var x = pct[0] / 100 * r.width, y = pct[1] / 100 * r.height;
+      var on = sm && near.i === i;
+      devCircle(ctx, x, y, 18, on ? "rgba(242,180,91,.18)" : null, on ? "#f2b45b" : "rgba(255,255,255,.35)", 2);
+      devCircle(ctx, x, y, 3, on ? "#f2b45b" : "rgba(255,255,255,.55)");
+      if (!on) devLabel(ctx, r, String(i + 1), x, y + 32, "rgba(255,255,255,.7)");
+    });
+    if (sm) devLabel(ctx, r, "titik " + (near.i + 1) + ": " + Math.round(near.dist) + " px", near.x, near.y + 32, "#f2b45b");
+    // Kursor: garis dari titik pandangan (rata-rata) ke ujung kursor + jaraknya.
+    var m = p.mouse;
+    if (m && sm && m.x >= r.left && m.x <= r.right && m.y >= r.top && m.y <= r.bottom) {
+      var mx = m.x - r.left, my = m.y - r.top;
+      ctx.setLineDash([6, 5]);
+      ctx.strokeStyle = "rgba(255,255,255,.6)";
+      ctx.lineWidth = 1.5;
+      ctx.beginPath(); ctx.moveTo(sm.x, sm.y); ctx.lineTo(mx, my); ctx.stroke();
+      ctx.setLineDash([]);
+      var dm = Math.sqrt((sm.x - mx) * (sm.x - mx) + (sm.y - my) * (sm.y - my));
+      devLabel(ctx, r, "kursor: " + Math.round(dm) + " px", mx, my - 22, "#fff");
+    }
+    // Ekor 1 dtk terakhir (makin pudar makin lama).
+    p.trail.forEach(function (s) {
+      ctx.globalAlpha = Math.max(0.08, 0.6 * (1 - (now - s.t) / PLAY_TRAIL_MS));
+      devCircle(ctx, s.x - r.left, s.y - r.top, 4, "#7fb3e0");
+    });
+    ctx.globalAlpha = 1;
+    if (!p.last) {
+      devLabel(ctx, r, "menunggu prediksi gaze…", r.width / 2, r.height / 2 + 40, "#fff");
+      return;
+    }
+    var gx = p.last.x - r.left, gy = p.last.y - r.top;
+    // Cincin = prediksi mentah WebGazer (sebelum koreksi offset), bila berbeda.
+    if (gazeCorrection.source !== "tidak ada") devCircle(ctx, p.last.rawX - r.left, p.last.rawY - r.top, 9, null, "rgba(255,255,255,.55)", 2);
+    devCircle(ctx, gx, gy, 11, fresh ? "#4da3ff" : "rgba(140,150,160,.7)", "#fff", 2.5);
+    if (!fresh) devLabel(ctx, r, "wajah tidak terdeteksi", gx, gy - 26, "#f2b45b");
+  }
+  $("devPlay").addEventListener("click", function () {
+    if (devState.play) closePlayground(); else openPlayground();
+  });
+
   // ---------- Settings: WebGazer ----------
   (function initWgSettings() {
     $("setShowVideo").checked = wgPrefs.showVideo;
-    $("setShowDot").checked = wgPrefs.showDot;
+    $("setDevMode").checked = devMode;
+    updateDevUI();
 
     // Status: real vs simulasi
     var st = $("wgStatus");
@@ -1603,9 +1934,12 @@
       // Pratinjau hanya boleh tampil di fase atur posisi, tidak saat titik/validasi/tes.
       if (gazer && currentStep === 2 && calState.phase === "position") gazer.showVideo(this.checked);
     });
-    $("setShowDot").addEventListener("change", function () {
-      wgPrefs.showDot = this.checked;   // berlaku mulai rekaman berikutnya
-      writePref("atensio_wg_showdot", this.checked);
+    $("setDevMode").addEventListener("change", function () {
+      devMode = this.checked;   // titik saat stimulus berlaku mulai rekaman berikutnya
+      writePref("atensio_devmode", this.checked);
+      if (!devMode) clearDevLines();
+      updateDevUI();
+      if (devMode && calState.phase === "done" && devState.valMap) drawValidationMap($("calStage"), devState.valMap, "validasi");
     });
 
     $("clearCalib").addEventListener("click", function () {

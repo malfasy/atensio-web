@@ -68,15 +68,19 @@ Sudah jalan (WebGazer.js asli, bukan simulasi):
   muncul; keluar layar penuh / ukuran jendela berubah menghentikan kalibrasi, menjeda
   stimulus, dan memutus validasi akhir (jumlahnya dicatat `# interupsi_geometri`).
 - **Atur posisi**: sebelum titik kalibrasi, pratinjau kamera besar di tengah layar +
-  kotak umpan balik. Hanya di fase ini anak melihat wajahnya sendiri.
-- **Kalibrasi 15 titik** nyata: tiap titik diklik 5x memanggil
-  `webgazer.recordScreenPosition(x, y, 'click')` di pusat titik (1 klik = 1 sampel;
-  klik saat wajah tidak terdeteksi tidak dihitung). Window regresi ridge WebGazer
+  kotak umpan balik WebGazer (hijau = kedua mata di dalam kotak, merah = di luar).
+  Hanya di fase ini anak melihat wajahnya sendiri.
+- **Kalibrasi 15 titik** nyata dengan target maskot emoji besar yang muncul bergantian
+  (satu per satu). Tiap posisi diklik 5x (atau Spasi) saat anak menatapnya, memanggil
+  `webgazer.recordScreenPosition(x, y, 'click')` di pusat posisi target (dihitung dari
+  persen panggung, jadi animasi maskot tidak menggeser data; 1 klik = 1 sampel; klik
+  saat wajah tidak terdeteksi tidak dihitung). Klik dalam 0,8 dtk setelah maskot pindah
+  diabaikan (mata anak belum sampai di target). Window regresi ridge WebGazer
   3.5.3 bawaannya hanya 50 sampel klik terakhir, jadi adapter memperbesarnya ke 75
   (modifikasi field internal `windowSize`, dipasang ulang setiap `clearData()`)
   supaya 15 x 5 = 75 sampel semuanya dipakai. Tiap subjek mulai dari model
   kosong (`clearData()`).
-- **Validasi awal & akhir** di 5 titik BARU (bukan titik kalibrasi; 30/70% x 20/80% +
+- **Validasi awal & akhir** (target maskot, hanya ditatap) di 5 titik BARU (bukan titik kalibrasi; 30/70% x 20/80% +
   tengah-atas), 2,5 dtk per titik, sampel langsung dari `setGazeListener`, 1 dtk
   pertama tiap titik dibuang (waktu reaksi + gerak mata + lag Kalman). Dilaporkan error
   (rata-rata jarak sampel ke target), akurasi (jarak pusat sebaran ke target), presisi
@@ -105,9 +109,20 @@ Sudah jalan (WebGazer.js asli, bukan simulasi):
   data kalibrasi anak lain tidak terbawa, dan crop gambar mata tidak tersimpan di browser
 - **Hapus kalibrasi** via `webgazer.clearData()` di Pengaturan
 - Di luar fase atur posisi semua tampilan WebGazer disembunyikan dari anak, dan kursor
-  disembunyikan di panggung selama pengukuran. Titik gaze WebGazer tidak pernah tampil;
-  titik gaze + garis AOI di panggung tes opsional untuk uji coba (default mati, statusnya
-  dicatat `# overlay_uji_terlihat_saat_tes`). Smoothing Kalman (`applyKalmanFilter`) aktif.
+  disembunyikan di panggung selama pengukuran. Titik gaze WebGazer tidak pernah tampil.
+  Smoothing Kalman (`applyKalmanFilter`) aktif.
+- **Mode developer** (Pengaturan, default mati; untuk menguji alat, bukan data anak). Hanya
+  menampilkan, tidak mengubah model/kalibrasi/metrik:
+  - bilah kontrol menampilkan data langsung: koordinat gaze mentah, koreksi, Hz, wajah
+    terdeteksi, pose kepala, jumlah sampel di model;
+  - setelah validasi awal & akhir: **peta validasi** (target, prediksi tiap sampel,
+    rata-rata, garis bias, error per titik). Titik langsung sengaja tidak tampil SAAT
+    validasi karena mata cenderung mengejarnya;
+  - tombol **Uji gaze** setelah validasi: titik pandangan langsung + ekor 1 dtk + jarak ke
+    ujung kursor dan ke 9 titik acuan. Klik/gerak mouse di sini tidak melatih model
+    (listener mouse WebGazer sudah dilepas);
+  - saat stimulus: titik gaze + garis AOI (statusnya dicatat `# overlay_uji_terlihat_saat_tes`).
+  Saat menyala, formulir data subjek menampilkan peringatan dan bilah kontrol bergaris oranye.
 - Header CSV (format_versi 2) memuat geometri sesi (layar penuh, viewport, layar, DPR,
   posisi panggung), kamera aktual, konfigurasi WebGazer, acuan & ambang posisi kepala,
   validasi awal/akhir per titik, fiksasi, dan koreksi yang dipakai.
