@@ -1,0 +1,9 @@
+{% if pg.pages > 1 %}
+  <nav class="pager" aria-label="Halaman">
+    {% if pg.page > 1 %}<a class="btn btn--ghost" href="{{ url(route, dict(query, page=pg.page - 1)) }}">← Sebelumnya</a>
+    {% else %}<span class="btn btn--ghost is-disabled">← Sebelumnya</span>{% endif %}
+    <span class="pager__info">Halaman {{ pg.page }} dari {{ pg.pages }} · {{ pg.total }} data</span>
+    {% if pg.page < pg.pages %}<a class="btn btn--ghost" href="{{ url(route, dict(query, page=pg.page + 1)) }}">Berikutnya →</a>
+    {% else %}<span class="btn btn--ghost is-disabled">Berikutnya →</span>{% endif %}
+  </nav>
+{% endif %}

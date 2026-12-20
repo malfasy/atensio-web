@@ -1,0 +1,106 @@
+{% extends "layouts/app.html" %}
+{% block title %}{{ sub.code }}{% endblock %}
+{% block content %}
+<section class="page active">
+  <div class="page-head">
+    <div class="eyebrow"><a href="{{ url('subjects_index') }}">Subjek</a> / {{ sub.code }}</div>
+    <h1>{{ sub.code }}</h1>
+    <p>{{ sub.sex_label }}{% if sub.site %} · {{ sub.site.name }}{% endif %} · terdaftar {{ sub.created_at|local_dt('%d/%m/%Y') }}</p>
+  </div>
+
+  <div class="card card--pad">
+    <h3 class="card-title">Sesi</h3>
+    {% if not sub.sessions %}<p class="muted">Belum ada sesi.</p>{% else %}
+    <table class="qc-table">
+      <thead><tr><th>Sesi</th><th>Tanggal</th><th>Usia</th><th>Status</th><th>QC</th><th></th></tr></thead>
+      <tbody>
+      {% for s in sub.sessions %}
+        <tr>
+          <td>ke-{{ s.session_no }}</td>
+          <td class="muted">{{ (s.recorded_at or s.started_at)|local_dt }}</td>
+          <td>{{ s.age_years }} th · {{ protocol.age_group_label(s.age_group) }}</td>
+          <td>{% include "partials/session_status.html" %}</td>
+          <td>{% include "partials/qc_badge.html" %}</td>
+          <td class="actions">
+            {% if s.is_recorded %}<a class="icon-btn" href="{{ url('session_replay', uuid=s.uuid) }}">Replay</a>{% endif %}
+            <a class="icon-btn" href="{{ url('session_result', uuid=s.uuid) }}">Hasil</a>
+          </td>
+        </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+    {% endif %}
+  </div>
+
+  <div class="card card--pad">
+    <div class="card-title-row">
+      <h3 class="card-title">Label kelompok</h3>
+      {% if consensus.label %}
+        <span class="badge {{ 'badge--asd' if consensus.label == 'asd' else 'badge--td' }}">Mayoritas: {{ protocol.LABELS[consensus.label] }} ({{ [consensus.asd, consensus.td]|max }}/{{ consensus.raters }})</span>
+      {% else %}
+        <span class="badge badge--none">{{ 'Belum ada mayoritas' if consensus.raters else 'Belum dilabeli' }}</span>
+      {% endif %}
+    </div>
+    <p class="card-sub">Mayoritas = lebih dari separuh penilai memberi label yang sama. "Tidak yakin" dihitung sebagai suara.</p>
+    {% if sub.labels|selectattr('basis', 'equalto', 'replay_gaze')|list %}
+      <p class="alert alert--warn">Ada label yang dibuat dari replay gaze Atensio. Bila label ini dipakai sebagai gold standard untuk menilai Atensio, ada risiko <em>incorporation bias</em>. Diskusikan dengan dr. Zain sebelum dipakai.</p>
+    {% endif %}
+    {% if sub.labels %}
+    <table class="qc-table">
+      <thead><tr><th>Penilai</th><th>Label</th><th>Dasar penilaian</th><th>Tanggal</th><th>Catatan</th><th></th></tr></thead>
+      <tbody>
+      {% for l in sub.labels %}
+        <tr>
+          <td class="strong">{{ l.rater_name }}</td>
+          <td><span class="badge {{ {'asd': 'badge--asd', 'td': 'badge--td'}.get(l.label, 'badge--none') }}">{{ protocol.LABELS.get(l.label, l.label) }}</span></td>
+          <td>{{ protocol.LABEL_BASES.get(l.basis, l.basis) }}</td>
+          <td class="muted">{{ l.labeled_on.strftime('%d/%m/%Y') if l.labeled_on else '—' }}</td>
+          <td class="muted">{{ l.notes or '' }}</td>
+          <td class="actions">
+            <form method="POST" action="{{ url('subject_label_delete', code=sub.code, label_id=l.id) }}">
+              <input type="hidden" name="_token" value="{{ csrf }}">
+              <button class="icon-btn icon-btn--danger" type="submit" data-confirm="Klik lagi untuk hapus">Hapus</button>
+            </form>
+          </td>
+        </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+    {% endif %}
+
+    <h4 class="sub-title">Tambah / perbarui label penilai</h4>
+    <form method="POST" action="{{ url('subject_label_store', code=sub.code) }}">
+      <input type="hidden" name="_token" value="{{ csrf }}">
+      <div class="form-grid">
+        <div class="field">
+          <label for="rater_name">Nama penilai (psikiater) <span class="req">*</span></label>
+          <input type="text" id="rater_name" name="rater_name" value="{{ old.rater_name or '' }}" required maxlength="120">
+          <div class="field__hint">Nama yang sama menimpa label sebelumnya dari penilai itu.</div>
+        </div>
+        <div class="field">
+          <label for="label">Label <span class="req">*</span></label>
+          <select id="label" name="label" required>
+            {% for k, v in protocol.LABELS.items() %}<option value="{{ k }}" {{ 'selected' if old.label == k }}>{{ v }}</option>{% endfor %}
+          </select>
+        </div>
+        <div class="field">
+          <label for="basis">Dasar penilaian <span class="req">*</span></label>
+          <select id="basis" name="basis" required>
+            {% for k, v in protocol.LABEL_BASES.items() %}<option value="{{ k }}" {{ 'selected' if old.basis == k }}>{{ v }}</option>{% endfor %}
+          </select>
+          <div class="field__hint">Label dari replay gaze berisiko incorporation bias.</div>
+        </div>
+        <div class="field">
+          <label for="labeled_on">Tanggal penilaian</label>
+          <input type="date" id="labeled_on" name="labeled_on" value="{{ old.labeled_on or '' }}" max="{{ today }}">
+        </div>
+        <div class="field field--full">
+          <label for="notes">Catatan</label>
+          <textarea id="notes" name="notes" maxlength="2000">{{ old.notes or '' }}</textarea>
+        </div>
+      </div>
+      <div class="form-actions"><button class="btn btn--primary" type="submit">Simpan label</button></div>
+    </form>
+  </div>
+</section>
+{% endblock %}

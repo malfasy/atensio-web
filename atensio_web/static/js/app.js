@@ -13,7 +13,11 @@
   var gazeCorrection = { x: 0, y: 0, source: "tidak ada" };
   var headRef = null;        // pose kepala acuan dari sampel kalibrasi {cx, cy, iod} px kamera
   var testState = { running: false, paused: false, start: 0, pausedAccum: 0, pauseStart: 0, videoDummySec: 50, tick: null, lastGaze: null, phase: "idle" };
-  var STORE_KEY = "atensio_history_v1";
+  // Konfigurasi dari server (atensio_web/templates/screening/index.html).
+  var CFG = window.ATENSIO_CONFIG || {};
+  var URLS = CFG.urls || {};
+  // Status sesi di server: dibuat saat formulir tahap 1 dikirim.
+  var server = { attemptsUsed: 0, uploaded: false, uploading: false, stopped: false };
   var CLICKS_PER_POINT = 5;  // konvensi WebGazer: ~5 klik per titik kalibrasi
   var gazer = (window.Atensio && window.Atensio.gazer) || null;
 
@@ -23,7 +27,7 @@
   };
   // Mode developer (uji coba alat oleh peneliti): default MATI, karena anak
   // cenderung mengikuti titik pandangan yang bergerak. Lihat "MODE DEVELOPER".
-  var devMode = readPref("atensio_devmode", false);
+  var devMode = !!CFG.devAllowed && readPref("atensio_devmode", false);
   function readPref(key, def) {
     try { var v = localStorage.getItem(key); return v === null ? def : v === "1"; }
     catch (e) { return def; }
@@ -36,23 +40,6 @@
   function $(id) { return document.getElementById(id); }
   function qsa(sel, el) { return Array.prototype.slice.call((el || document).querySelectorAll(sel)); }
   function rnd(x) { return x != null && x !== "" && isFinite(x) ? Math.round(x) : ""; }
-
-  function loadHistory() {
-    try {
-      var raw = localStorage.getItem(STORE_KEY);
-      return raw ? JSON.parse(raw) : [];
-    } catch (e) { return []; }
-  }
-  function saveHistory(list) {
-    try { localStorage.setItem(STORE_KEY, JSON.stringify(list)); } catch (e) {}
-  }
-  var totalSessions = 0;
-  try { totalSessions = parseInt(localStorage.getItem("atensio_total") || "0", 10) || 0; } catch(e){}
-
-  function bumpTotal() {
-    totalSessions++;
-    try { localStorage.setItem("atensio_total", String(totalSessions)); } catch(e){}
-  }
 
   var toastTimer;
   function toast(msg) {
@@ -72,71 +59,35 @@
     return dd + "/" + mm + "/" + d.getFullYear() + " " + hh + ":" + mi;
   }
 
-  // ---------- Navigation ----------
+  // ---------- Navigasi ----------
+  // Halaman lain (riwayat, replay, hasil, pengaturan) adalah halaman server (FastAPI).
   function showPage(name) {
-    // Meninggalkan halaman screening: jeda kamera & arus gaze supaya hemat & privasi.
-    var leavingScreening = $("page-screening").classList.contains("active") && name !== "screening";
-    if (leavingScreening && gazer && gazer.isStarted() && !testState.running) {
-      gazer.offGaze();
-      gazer.pause();
-    }
-    // Kembali ke tahap kalibrasi: lanjutkan WebGazer supaya klik terekam lagi.
-    if (name === "screening" && currentStep === 2) resumeTracking();
-    qsa(".page").forEach(function (p) { p.classList.remove("active"); });
-    $("page-" + name).classList.add("active");
-    qsa(".nav-item[data-page]").forEach(function (n) {
-      n.classList.toggle("active", n.getAttribute("data-page") === name);
+    if (name === "screening") return;
+    if (URLS[name]) window.location.href = URLS[name];
+  }
+
+  // ---------- Server (FastAPI) ----------
+  function api(method, url, body) {
+    var headers = { "X-CSRF-TOKEN": CFG.csrf, "Accept": "application/json" };
+    var opts = { method: method, headers: headers, credentials: "same-origin" };
+    if (body instanceof FormData) opts.body = body;
+    else if (body !== undefined) { headers["Content-Type"] = "application/json"; opts.body = JSON.stringify(body); }
+    return fetch(url, opts).then(function (res) {
+      return res.text().then(function (txt) {
+        var json = null;
+        try { json = txt ? JSON.parse(txt) : null; } catch (e) {}
+        if (!res.ok) {
+          var msg = json && (json.message || (json.errors && Object.values(json.errors)[0][0]));
+          if (res.status === 419) msg = "Sesi login kedaluwarsa. Muat ulang halaman lalu login lagi.";
+          var err = new Error(msg || ("Server menjawab " + res.status));
+          err.status = res.status; err.body = json;
+          throw err;
+        }
+        return json;
+      });
     });
-    // Stepper hanya relevan di alur screening.
-    $("stepper").style.visibility = (name === "screening") ? "visible" : "hidden";
-    if (name === "history") renderHistory();
-    closeDrawer();
   }
-  // Hanya nav-item yang punya data-page yang berpindah halaman (themeToggle tidak).
-  qsa(".nav-item[data-page]").forEach(function (n) {
-    n.addEventListener("click", function () { showPage(n.getAttribute("data-page")); });
-  });
-
-  // ---------- Sidebar: collapse (desktop) + drawer (mobile) ----------
-  $("collapseBtn").addEventListener("click", function () {
-    $("sidebar").classList.toggle("collapsed");
-  });
-  function openDrawer() {
-    $("sidebar").classList.add("open");
-    $("scrim").hidden = false;
-  }
-  function closeDrawer() {
-    $("sidebar").classList.remove("open");
-    $("scrim").hidden = true;
-  }
-  $("menuBtn").addEventListener("click", openDrawer);
-  $("scrim").addEventListener("click", closeDrawer);
-
-  // ---------- Theme ----------
-  (function initTheme() {
-    var saved;
-    try { saved = localStorage.getItem("atensio_theme"); } catch(e){}
-    if (saved) document.documentElement.setAttribute("data-theme", saved);
-    updateThemeLabel();
-  })();
-  function currentTheme() {
-    var attr = document.documentElement.getAttribute("data-theme");
-    if (attr) return attr;
-    return window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
-  }
-  function updateThemeLabel() {
-    var dark = currentTheme() === "dark";
-    $("themeLabel").textContent = dark ? "Mode terang" : "Mode gelap";
-    $("themeIcon").innerHTML = dark
-      ? '<circle cx="12" cy="12" r="5"/><line x1="12" y1="1" x2="12" y2="3"/><line x1="12" y1="21" x2="12" y2="23"/><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"/><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"/><line x1="1" y1="12" x2="3" y2="12"/><line x1="21" y1="12" x2="23" y2="12"/><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"/><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"/>'
-      : '<path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79Z"/>';
-  }
-  $("themeToggle").addEventListener("click", function () {
-    var next = currentTheme() === "dark" ? "light" : "dark";
-    document.documentElement.setAttribute("data-theme", next);
-    try { localStorage.setItem("atensio_theme", next); } catch(e){}
-    updateThemeLabel();
-  });
+  function sessionUrl(key) { return session && session.urls ? session.urls[key] : null; }
 
   // ======================================================================
   // Sesi pengukuran layar penuh
@@ -186,13 +137,17 @@
     return getComputedStyle($("calStage")).position === "fixed";
   }
 
-  function showBlocker(msg) {
+  function showBlocker(msg, title) {
+    $("etBlockerTitle").textContent = title || "Sesi pengukuran terputus";
     $("etBlockerMsg").textContent = msg;
     $("etRecal").hidden = true;
+    $("etRestore").hidden = false;
+    $("etDone").hidden = true;
     $("etBlocker").hidden = false;
   }
 
   function onGeometryChange() {
+    if (server.stopped) return;   // sesi sudah dihentikan (kalibrasi gagal / percobaan habis)
     if (!etSession.active || !etSession.geo) return;
     if (geometryOk()) {
       if (!$("etBlocker").hidden) {
@@ -275,12 +230,15 @@
     etSession.geo = null;
     etSession.interruptions = 0;
     session = null;
+    server = { attemptsUsed: 0, uploaded: false, uploading: false, stopped: false };
     gazeData = [];
     calState = { done: 0, attempt: 1, running: false, phase: "idle", cancelValidation: null };
     valCorrection = { x: 0, y: 0, source: "tidak ada" };
     gazeCorrection = { x: 0, y: 0, source: "tidak ada" };
     headRef = null;
     $("patientForm").reset();
+    updateSubjectMode();
+    $("subjectBadge").hidden = true;
     // reset kalibrasi UI
     $("calOverlay").hidden = false;
     $("calMeta").hidden = true;
@@ -294,27 +252,123 @@
     setStep(1);
   }
 
-  // Tahap 1
+  // Tahap 1: subjek baru (kode otomatis) atau subjek lama (anak datang lagi = sesi baru).
+  function subjectMode() {
+    var r = document.querySelector('input[name="subject_mode"]:checked');
+    return r ? r.value : "baru";
+  }
+  function updateSubjectMode() {
+    var lama = subjectMode() === "lama";
+    $("fieldCode").hidden = !lama;
+    $("pcode").required = lama;
+    $("fieldSex").hidden = lama;
+    $("psex").required = !lama;
+    updateAgeGroup();
+  }
+  function ageGroupOf(age) {
+    var groups = CFG.ageGroups || {};
+    for (var k in groups) if (age >= groups[k].min && age <= groups[k].max) return { key: k, label: groups[k].label };
+    return null;
+  }
+  function updateAgeGroup() {
+    var age = parseInt($("page").value, 10);
+    var g = isFinite(age) ? ageGroupOf(age) : null;
+    $("ageGroupHint").textContent = !isFinite(age) ? "Kelompok usia ditentukan otomatis."
+      : g ? "Kelompok usia: " + g.label
+      : "Di luar rentang studi (" + CFG.ageMin + "–" + CFG.ageMax + " tahun).";
+    $("ageGroupHint").classList.toggle("field__hint--warn", isFinite(age) && !g);
+  }
+  qsa('input[name="subject_mode"]').forEach(function (r) { r.addEventListener("change", updateSubjectMode); });
+  $("page").addEventListener("input", updateAgeGroup);
+  // Cari subjek lama (kode ATS-xxxx).
+  var codeSearchTimer = null;
+  $("pcode").addEventListener("input", function () {
+    clearTimeout(codeSearchTimer);
+    var q = this.value.trim();
+    if (q.length < 2) { $("subjectInfo").textContent = ""; return; }
+    codeSearchTimer = setTimeout(function () {
+      api("GET", URLS.subjectSearch + "?q=" + encodeURIComponent(q)).then(function (res) {
+        var list = (res && res.data) || [];
+        $("codeList").innerHTML = list.map(function (s) {
+          return '<option value="' + escapeHtml(s.code) + '">' + escapeHtml(s.sex_label + ", " + s.sessions + " sesi") + "</option>";
+        }).join("");
+        var exact = list.filter(function (s) { return s.code.toUpperCase() === q.toUpperCase(); })[0];
+        $("subjectInfo").textContent = exact
+          ? exact.sex_label + " · " + exact.sessions + " sesi terekam" + (exact.last_age != null ? " · usia terakhir " + exact.last_age + " th" : "")
+          : (list.length ? "" : "Kode tidak ditemukan.");
+      }).catch(function () {});
+    }, 250);
+  });
+
+  function payloadFromForm() {
+    return {
+      subject_mode: subjectMode(),
+      subject_code: $("pcode").value.trim().toUpperCase(),
+      sex: $("psex").value,
+      age_years: parseInt($("page").value, 10),
+      note: $("pnote").value.trim()
+    };
+  }
+  function adoptServerSession(res, prev) {
+    session = {
+      uuid: res.session.uuid,
+      pid: res.subject.code,
+      sessionNo: res.session.session_no,
+      ageYears: res.session.age_years,
+      ageGroup: res.session.age_group,
+      ageGroupLabel: res.session.age_group_label,
+      sex: res.subject.sex_label,
+      note: res.session.note || "",
+      site: res.session.site || "",
+      operator: res.session.operator || "",
+      ts: Date.parse(res.session.started_at) || Date.now(),
+      urls: res.urls
+    };
+    server.attemptsUsed = res.calibration.attempts_used;
+    // Kembali ke formulir setelah kalibrasi selesai (mis. koreksi catatan): hasil
+    // validasi yang masih dipakai tetap ikut sesi ini.
+    if (prev && prev.uuid === session.uuid && calState.phase === "done") session.validation = prev.validation;
+    $("subjectBadge").hidden = false;
+    $("subjectBadge").textContent = session.pid + " · sesi ke-" + session.sessionNo + " · " + session.ageGroupLabel;
+    $("calAttemptMax").textContent = CFG.calibrationMaxAttempts;
+  }
+
   $("patientForm").addEventListener("submit", function (e) {
     e.preventDefault();
     var prev = session;
-    session = {
-      pid: $("pid").value.trim(),
-      ageYears: $("page").value,
-      sex: $("psex").value,
-      group: $("pgroup").value || "Belum diketahui",
-      note: $("pnote").value.trim(),
-      ts: Date.now()
-    };
-    // Kembali ke formulir setelah kalibrasi selesai (mis. koreksi data): hasil
-    // validasi kalibrasi yang masih dipakai tetap ikut sesi ini.
-    if (prev && calState.phase === "done") session.validation = prev.validation;
-    setStep(2);
+    var data = payloadFromForm();
+    var btn = $("submit1");
+    btn.disabled = true;
+    // Sesi yang sama (formulir dibuka lagi): ubah usia/catatan saja. Subjek berbeda:
+    // sesi lama dibatalkan dan sesi baru dibuat.
+    var sameSubject = prev && (data.subject_mode === "lama" ? data.subject_code === prev.pid : prev.isNewSubject);
+    var req = prev && sameSubject && !server.uploaded
+      ? api("PATCH", prev.urls.update, { age_years: data.age_years, note: data.note })
+      : (prev && !server.uploaded ? api("POST", prev.urls.cancel, { reason: "data subjek diubah" }).catch(function () {}) : Promise.resolve())
+          .then(function () { return api("POST", URLS.sessionStore, data); });
+    req.then(function (res) {
+      var isNew = data.subject_mode === "baru";
+      adoptServerSession(res, prev);
+      session.isNewSubject = isNew;
+      if (isNew && !(prev && sameSubject)) toast("Subjek baru: " + session.pid);
+      setStep(2);
+    }).catch(function (err) {
+      toast(err.message || "Gagal menyimpan data subjek");
+      $("formError").textContent = err.message || "Gagal menyimpan data subjek.";
+      $("formError").hidden = false;
+    }).then(function () { btn.disabled = false; });
   });
+  $("patientForm").addEventListener("input", function () { $("formError").hidden = true; });
+  function cancelServerSession(reason) {
+    if (!session || server.uploaded || !sessionUrl("cancel")) return Promise.resolve();
+    return api("POST", sessionUrl("cancel"), { reason: reason }).catch(function () {});
+  }
   $("cancel1").addEventListener("click", function () {
     if (gazer && gazer.isStarted()) { gazer.offGaze(); gazer.pause(); }
-    startNewScreening();     // reset form & kembali ke tahap 1
-    showPage("history");     // tidak ada dashboard; arahkan ke history
+    cancelServerSession("dibatalkan operator di tahap 1").then(function () {
+      startNewScreening();
+      showPage("history");
+    });
   });
   $("back2").addEventListener("click", function () {
     var calibrated = calState.phase === "done";
@@ -372,7 +426,8 @@
   // Ambang lolos realistis untuk eye-tracking webcam (WebGazer).
   // Protokol menyebut 100px untuk alat presisi; webcam wajar ~120-200px, jadi
   // 180px dipakai sebagai batas "cukup baik untuk AOI setengah-layar".
-  var PASS_THRESHOLD = 180;
+  var PASS_THRESHOLD = CFG.calibrationThresholdPx || 180;
+  var MAX_ATTEMPTS = CFG.calibrationMaxAttempts || 3;
   var VAL_SAMPLE_MS = 2500;   // lama menatap tiap titik saat validasi
   var VAL_SETTLE_MS = 1000;   // awal tiap titik yang dibuang: reaksi + gerak mata + lag Kalman
   var MIN_VAL_SAMPLES = 10;   // sampel minimum supaya error sebuah titik dianggap sah
@@ -708,7 +763,20 @@
     return d.length ? Math.round(d.reduce(function (a, b) { return a + b; }, 0) / d.length) : null;
   }
 
-  // Lolos = semua titik sah DAN error <= PASS_THRESHOLD.
+  // Lolos = semua titik sah DAN error <= PASS_THRESHOLD. Keputusan akhir dari server
+  // (CalibrationPolicy): lolos / ulang (percobaan 1..maks-1) / dihentikan (percobaan ke-maks).
+  function localDecision(v) {
+    var complete = v.total > 0 && v.valid === v.total;
+    var pass = complete && v.error != null && v.error <= PASS_THRESHOLD;
+    var last = server.attemptsUsed + 1 >= MAX_ATTEMPTS;
+    var reason = pass ? null : v.error == null ? "Validasi tidak menangkap prediksi gaze."
+      : !complete ? (v.total - v.valid) + " dari " + v.total + " titik validasi kurang data (wajah/mata tidak terbaca)."
+      : "Error " + v.error + " px di atas batas " + PASS_THRESHOLD + " px.";
+    return { pass: pass, outcome: pass ? "lolos" : last ? "dihentikan" : "ulang", can_retry: !pass && !last, stop: !pass && last,
+             reason: reason, attempt: server.attemptsUsed + 1, attempts_used: server.attemptsUsed + 1,
+             threshold_px: PASS_THRESHOLD, max_attempts: MAX_ATTEMPTS };
+  }
+
   function finishValidation(results) {
     calState.phase = "done";
     calState.cancelValidation = null;
@@ -737,38 +805,76 @@
     devState.valMap = results;
     if (devMode) drawValidationMap($("calStage"), results, "validasi");
     updateDevUI();
-    // Tidak dikunci: keputusan lanjut/ulang di tangan pemeriksa.
-    $("next2").disabled = false;
-    if (!valid.length) {
-      $("calErr").textContent = "n/a";
-      $("recal").hidden = false;
-      $("calStatus").textContent = "Validasi tidak menangkap prediksi. Boleh ulangi, " +
-        "atau lanjut saja (akurasi mungkin rendah).";
-      toast("Validasi kosong — boleh ulangi atau lanjut saja.");
-      return;
-    }
-    $("calErr").textContent = v.error;
-    var stats = "~" + v.error + " px error mentah di 5 titik baru (akurasi ~" + v.accuracy + " px, presisi ~" + v.precision + " px)";
-    if (complete && v.error <= PASS_THRESHOLD) {
-      $("recal").hidden = true;
+    $("calErr").textContent = v.error != null ? v.error : "n/a";
+    $("next2").disabled = true;
+    $("recal").hidden = true;
+    $("calStatus").textContent = "Menyimpan hasil percobaan kalibrasi ke server…";
+
+    var body = {
+      attempt: server.attemptsUsed + 1,
+      error_px: v.error, accuracy_px: v.accuracy, precision_px: v.precision,
+      valid_points: v.valid, total_points: v.total,
+      simulated: !(gazer && gazer.isReal()),
+      distance_cm_est: distanceFromIod(headRef && headRef.iod)
+    };
+    api("POST", sessionUrl("calibration"), body).then(function (res) {
+      showCalibrationDecision(v, res);
+    }).catch(function (err) {
+      // Server tidak terjangkau: putuskan lokal dengan aturan yang sama; percobaan
+      // tetap tercatat di header CSV (kalibrasi_riwayat).
+      toast("Hasil kalibrasi belum tersimpan di server: " + err.message);
+      showCalibrationDecision(v, localDecision(v), true);
+    });
+  }
+
+  // Notifikasi kalibrasi: angka + batas, dan apa yang boleh dilakukan berikutnya.
+  function showCalibrationDecision(v, d, offline) {
+    server.attemptsUsed = d.attempts_used;
+    (session.calHistory = session.calHistory || []).push({ attempt: d.attempt, error: v.error, valid: v.valid, total: v.total, pass: d.pass });
+    $("calAttempt").textContent = d.attempt;
+    var stats = v.error != null
+      ? "error " + v.error + " px (batas ≤ " + d.threshold_px + " px; akurasi " + v.accuracy + " px, presisi " + v.precision + " px; " + v.valid + "/" + v.total + " titik sah)"
+      : "error tidak terukur (batas ≤ " + d.threshold_px + " px)";
+    var box = $("calResult");
+    box.hidden = false;
+    box.className = "cal-result cal-result--" + d.outcome;
+    if (d.pass) {
       var correctionText = v.correctionApplied
-        ? "Koreksi bias awal: " + describeShift(v.correctionX, v.correctionY) + " (diperbarui oleh fiksasi sebelum stimulus)."
-        : "Koreksi offset tidak diterapkan pada mode simulasi.";
-      $("calStatus").textContent = "Kalibrasi cukup baik: " + stats + ". " +
-        correctionText + " Silakan lanjut.";
-      toast("Kalibrasi lolos (error ~" + v.error + " px)");
-    } else {
+        ? " Koreksi bias awal: " + describeShift(v.correctionX, v.correctionY) + " (diperbarui oleh fiksasi sebelum stimulus)."
+        : (gazer && gazer.isReal() ? "" : " Mode simulasi: koreksi offset tidak diterapkan.");
+      box.innerHTML = "<strong>✓ Kalibrasi lolos</strong> (percobaan " + d.attempt + " dari " + d.max_attempts + "): " + escapeHtml(stats) + "." + escapeHtml(correctionText);
+      $("calStatus").textContent = "Kalibrasi lolos. Silakan lanjut ke screening.";
+      $("next2").disabled = false;
+      toast("Kalibrasi lolos (" + v.error + " px ≤ " + d.threshold_px + " px)");
+    } else if (d.can_retry) {
+      box.innerHTML = "<strong>Belum lolos</strong> (percobaan " + d.attempt + " dari " + d.max_attempts + "): " + escapeHtml(stats) + ". " +
+        escapeHtml(d.reason || "") + " Periksa posisi duduk dan pencahayaan, lalu ulangi kalibrasi. Sisa " + (d.max_attempts - d.attempt) + " percobaan.";
+      $("calStatus").textContent = "Kalibrasi belum lolos. Ulangi kalibrasi.";
       $("recal").hidden = false;
-      var why = complete ? "di atas " + PASS_THRESHOLD + " px"
-        : (v.total - v.valid) + " titik validasi kurang data (wajah/mata tidak terbaca)";
-      $("calStatus").textContent = stats + " — " + why +
-        ". Disarankan ulangi, tapi boleh lanjut saja.";
-      toast("Validasi belum lolos — boleh ulangi atau lanjut saja.");
+      toast("Kalibrasi belum lolos — ulangi (sisa " + (d.max_attempts - d.attempt) + ")");
+    } else {
+      box.innerHTML = "<strong>Sesi dihentikan</strong>: kalibrasi gagal " + d.attempt + " kali. " + escapeHtml(stats) + ". " + escapeHtml(d.reason || "");
+      $("calStatus").textContent = "Kalibrasi gagal " + d.attempt + " kali. Sesi dihentikan dan dicatat.";
+      server.stopped = true;
+      stopSessionAfterCalibration(d, offline);
     }
+  }
+
+  function stopSessionAfterCalibration(d, offline) {
+    abortCalibration();
+    if (gazer && gazer.isStarted()) { gazer.offGaze(); gazer.pause(); }
+    showBlocker("Kalibrasi gagal " + d.attempt + " kali (batas error ≤ " + d.threshold_px + " px). Sesi dihentikan " +
+      (offline ? "(belum tercatat di server karena koneksi terputus)." : "dan tercatat di riwayat.") +
+      " Bila memungkinkan, coba lagi di lain waktu sebagai sesi baru untuk subjek yang sama (" + session.pid + ").",
+      "Sesi dihentikan");
+    $("etRestore").hidden = true;
+    $("etRecal").hidden = true;
+    $("etDone").hidden = false;
   }
 
   // Hentikan percobaan kalibrasi yang sedang berjalan (titik, validasi, pratinjau).
   function abortCalibration() {
+    stopDistanceReadout();
     closePlayground();
     if (calState.cancelValidation) { calState.cancelValidation(); calState.cancelValidation = null; }
     clearCalPoints();
@@ -789,6 +895,14 @@
       $("calStatus").textContent = "Tampilan sesi layar penuh tidak termuat (kemungkinan css/style.css versi lama " +
         "tersimpan di cache browser). Tekan Ctrl+Shift+R untuk memuat ulang halaman, lalu mulai kalibrasi lagi.";
       toast("Kalibrasi dibatalkan — muat ulang halaman dengan Ctrl+Shift+R");
+      return;
+    }
+    if (server.attemptsUsed >= MAX_ATTEMPTS) {
+      showBlocker("Batas " + MAX_ATTEMPTS + " percobaan kalibrasi sudah terpakai, jadi kalibrasi tidak bisa diulang. " +
+        "Sesi ini dihentikan; jalankan sesi baru untuk subjek yang sama bila perlu.", "Sesi dihentikan");
+      $("etRestore").hidden = true; $("etRecal").hidden = true; $("etDone").hidden = false;
+      server.stopped = true;
+      cancelServerSession("kalibrasi perlu diulang tetapi batas percobaan habis");
       return;
     }
     // Tiap subjek/percobaan: WebGazer aktif, model dikosongkan, geometri dikunci ulang.
@@ -817,7 +931,8 @@
     $("recal").hidden = true;
     $("calOverlay").hidden = true;
     $("calMeta").hidden = false;
-    $("calAttempt").textContent = calState.attempt;
+    $("calAttempt").textContent = server.attemptsUsed + 1;
+    $("calResult").hidden = true;
     $("calDone").textContent = "0";
     $("calErr").textContent = "—";
     if (session) session.validation = null;
@@ -836,6 +951,7 @@
       gazer.showFaceFeedbackBox(true);
     }
     $("calBeginPoints").hidden = false;
+    startDistanceReadout();
     $("calStatus").textContent = (gazer && gazer.isReal()
       ? "ATUR POSISI — kedua mata anak di dalam kotak pratinjau sampai kotaknya HIJAU (merah = di luar kotak), " +
         "jarak 50–70 cm, kamera sejajar mata. Setelah ini laptop/kamera jangan digeser atau dimiringkan, dan " +
@@ -845,6 +961,7 @@
   }
 
   function beginCalibrationPoints() {
+    stopDistanceReadout();
     document.body.classList.remove("et-positioning");
     $("calBeginPoints").hidden = true;
     hideTrackerPreview();
@@ -906,14 +1023,15 @@
   });
 
   $("recal").addEventListener("click", function () {
-    if (calState.attempt >= 3) {
-      $("calStatus").textContent = "Sudah 3 percobaan. Periksa posisi & pencahayaan, lalu mulai sesi ulang.";
-      toast("Sudah 3 percobaan. Periksa posisi & pencahayaan, lalu mulai sesi ulang.");
+    if (server.attemptsUsed >= MAX_ATTEMPTS) {
+      toast("Batas " + MAX_ATTEMPTS + " percobaan kalibrasi sudah terpakai.");
       return;
     }
-    calState.attempt++;
-    $("calAttempt").textContent = calState.attempt;
     startCalibrationFlow();   // kalibrasi lama dihapus di dalamnya (clearData)
+  });
+  $("etDone").addEventListener("click", function () {
+    exitSession();
+    window.location.href = sessionUrl("result") || URLS.history;
   });
 
   $("next2").addEventListener("click", function () {
@@ -1347,6 +1465,7 @@
     buildResultSummary();
     exitSession();
     setStep(4);
+    uploadRecording();
   });
 
   // Tahap 4: hasil
@@ -1379,10 +1498,10 @@
     var pct = function (n, d) { return d > 0 ? Math.round(n / d * 100) + "%" : "—"; };
     var post = session.validationPost, fx = testState.fixation, hw = headWarnPercent();
     var rows = [
-      ["Kode subjek", session.pid],
-      ["Usia", session.ageYears + " tahun"],
+      ["Kode subjek", session.pid + " (sesi ke-" + session.sessionNo + ")"],
+      ["Usia", session.ageYears + " tahun · " + session.ageGroupLabel],
       ["Jenis kelamin", session.sex],
-      ["Kelompok", session.group],
+      ["Perkiraan jarak ke kamera", fmtDistance()],
       ["Sumber gaze", gazer && gazer.isReal() ? "WebGazer (kamera)" : "SIMULASI — bukan data mata asli"],
       ["Validasi awal", fmtValidation(session.validation)],
       ["Validasi akhir", !post ? "—" : post.skipped ? post.skipped
@@ -1431,9 +1550,13 @@
     lines.push("# Atensio - rekaman gaze mentah");
     lines.push("# format_versi,2");
     lines.push("# kode_subjek," + session.pid);
+    lines.push("# sesi_id," + session.uuid);
+    lines.push("# sesi_ke," + session.sessionNo);
     lines.push("# usia_tahun," + session.ageYears);
+    lines.push("# kelompok_usia," + session.ageGroup);
     lines.push("# jenis_kelamin," + session.sex);
-    lines.push("# kelompok," + session.group);
+    lines.push("# site," + (session.site || "").replace(/[\r\n,]/g, " "));
+    lines.push("# operator," + (session.operator || "").replace(/[\r\n,]/g, " "));
     lines.push("# tanggal," + new Date(session.ts).toISOString());
     lines.push("# catatan," + (session.note || "").replace(/[\r\n,]/g, " "));
     // --- Sumber & kualitas data gaze (untuk kriteria inklusi/eksklusi offline) ---
@@ -1450,6 +1573,19 @@
     lines.push("# webgazer," + (gazer && gazer.isReal()
       ? "3.5.3;ridge;window=" + gazer.sampleCapacity() + ";kalman=" + (gazer.kalmanOn() ? "ya" : "tidak") : ""));
     lines.push("# kalibrasi," + CAL_POSITIONS.length + " titik x " + CLICKS_PER_POINT + " klik");
+    lines.push("# kalibrasi_ambang_px," + PASS_THRESHOLD);
+    lines.push("# kalibrasi_maks_percobaan," + MAX_ATTEMPTS);
+    lines.push("# kalibrasi_percobaan," + server.attemptsUsed);
+    lines.push("# kalibrasi_riwayat_format,percobaan;error_px;titik_sah;titik_total;lolos");
+    (session.calHistory || []).forEach(function (h) {
+      lines.push("# kalibrasi_riwayat," + [h.attempt, rnd(h.error), h.valid, h.total, h.pass ? 1 : 0].join(";"));
+    });
+    // --- Perkiraan jarak mata-kamera (kasar; dari jarak antar-mata di gambar kamera) ---
+    var dist = distanceInfo();
+    lines.push("# jarak_estimasi_cm," + (dist.calib != null ? dist.calib.toFixed(1) : ""));
+    lines.push("# jarak_estimasi_stimulus_cm," + (dist.stimulus != null ? dist.stimulus.toFixed(1) : ""));
+    lines.push("# jarak_asumsi,hfov_deg=" + CFG.cameraHfovDeg + ";ipd_cm=" + CFG.childIpdCm +
+      ";kamera_lebar_px=" + (dist.camW || "") + ";iod_acuan_px=" + (headRef ? headRef.iod.toFixed(1) : ""));
     // --- Posisi kepala (acuan = rata-rata saat klik kalibrasi; px gambar kamera) ---
     lines.push("# kepala_acuan_cx_cy_iod_px," + (headRef
       ? [headRef.cx.toFixed(1), headRef.cy.toFixed(1), headRef.iod.toFixed(1)].join(";") : ""));
@@ -1556,102 +1692,102 @@
     });
   }
 
-  $("saveResult").addEventListener("click", function () {
-    if (!session) return;
-    var stim = stimulusRows();
-    var dur = stim.length ? +((stim[stim.length - 1].t - stim[0].t) / 1000).toFixed(1) : 0;
-    var entry = {
-      id: "s_" + session.ts,
-      pid: session.pid,
-      ageYears: session.ageYears,
-      ageUnit: "years",
-      sex: session.sex,
-      group: session.group,
-      note: session.note,
-      ts: session.ts,
-      duration: dur,
-      samples: stim.filter(function (d) { return d.valid; }).length,
-      csv: buildCsv()
-    };
-    var hist = loadHistory();
-    hist.unshift(entry);
-    saveHistory(hist);
-    bumpTotal();
-    toast("Sesi disimpan ke riwayat");
-    $("saveResult").disabled = true;
-    $("saveResult").textContent = "✓ Tersimpan";
-  });
+  // Unggah CSV ke server: disimpan mentah di database + baris gaze, lalu biomarker
+  // dihitung layanan scoring. Setelah berhasil -> halaman replay (sebelum hasil).
+  function csvFilename() {
+    return (session.pid || "atensio") + "_sesi" + session.sessionNo + "_" + new Date(session.ts).toISOString().slice(0, 10) + ".csv";
+  }
+  function uploadRecording() {
+    if (!session || server.uploading) return;
+    if (server.uploaded) { window.location.href = session.urls.replay_flow; return; }
+    if (!gazeData.length) { toast("Belum ada data gaze"); return; }
+    server.uploading = true;
+    $("uploadState").className = "upload-state upload-state--busy";
+    $("uploadState").textContent = "Menyimpan rekaman ke server…";
+    $("saveResult").hidden = true;
+    var fd = new FormData();
+    var csv = buildCsv();
+    fd.append("csv", new Blob([csv], { type: "text/csv" }), csvFilename());
+    api("POST", sessionUrl("upload"), fd).then(function (res) {
+      server.uploaded = true;
+      $("uploadState").className = "upload-state upload-state--ok";
+      $("uploadState").textContent = "✓ Rekaman tersimpan di database. Membuka replay…";
+      setTimeout(function () { window.location.href = res.replay_url; }, 600);
+    }).catch(function (err) {
+      $("uploadState").className = "upload-state upload-state--fail";
+      $("uploadState").textContent = "Gagal menyimpan ke server: " + err.message +
+        ". Data masih ada di halaman ini; jangan tutup tab. Coba lagi, atau unduh CSV cadangan.";
+      $("saveResult").hidden = false;
+    }).then(function () { server.uploading = false; });
+  }
+  $("saveResult").addEventListener("click", uploadRecording);
 
   $("restartScreening").addEventListener("click", function () {
-    $("saveResult").disabled = false;
-    $("saveResult").textContent = "Simpan ke riwayat";
-    $("startTest").textContent = "▶ Mulai tes";
+    if (gazeData.length && !server.uploaded && !confirm("Rekaman ini belum tersimpan di server. Tetap mulai sesi baru?")) return;
     startNewScreening();
     toast("Sesi baru dimulai");
   });
-
-  // ---------- History ----------
-  function renderHistory() {
-    var hist = loadHistory();
-    var wrap = $("historyWrap");
-    if (!hist.length) {
-      wrap.innerHTML =
-        '<div class="empty-state">' +
-          '<svg width="46" height="46" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3v5h5"/><path d="M3.05 13A9 9 0 1 0 6 5.3L3 8"/><path d="M12 7v5l4 2"/></svg>' +
-          '<p style="font-weight:600;color:var(--fg);">Belum ada sesi tersimpan</p>' +
-          '<p>Sesi yang kamu simpan akan muncul di sini.</p>' +
-        '</div>';
-      return;
-    }
-    var html = '<table class="history"><thead><tr>' +
-      '<th>Kode subjek</th><th>Tanggal</th><th>Usia</th><th>Kelompok</th><th>Durasi</th><th>Sampel</th><th></th>' +
-      '</tr></thead><tbody>';
-    hist.forEach(function (h) {
-      var badgeClass = "badge--none", badgeText = h.group;
-      if (/^ASD/.test(h.group)) { badgeClass = "badge--asd"; badgeText = "ASD"; }
-      else if (/^TD/.test(h.group)) { badgeClass = "badge--td"; badgeText = "TD"; }
-      else { badgeText = "—"; }
-      html += '<tr>' +
-        '<td style="font-weight:600;">' + escapeHtml(h.pid) + '</td>' +
-        '<td style="color:var(--fg-muted);">' + fmtDate(h.ts) + '</td>' +
-        '<td>' + h.ageYears + (h.ageUnit === "years" ? ' tahun' : ' bln') + '</td>' +
-        '<td><span class="badge ' + badgeClass + '">' + badgeText + '</span></td>' +
-        '<td>' + h.duration + 's</td>' +
-        '<td style="font-variant-numeric:tabular-nums;">' + (h.samples || 0).toLocaleString("id-ID") + '</td>' +
-        '<td style="text-align:right;white-space:nowrap;">' +
-          '<button class="icon-btn" data-csv="' + h.id + '">CSV</button> ' +
-          '<button class="icon-btn icon-btn--danger" data-del="' + h.id + '">Hapus</button>' +
-        '</td>' +
-      '</tr>';
-    });
-    html += '</tbody></table>';
-    wrap.innerHTML = html;
-
-    qsa("[data-csv]", wrap).forEach(function (b) {
-      b.addEventListener("click", function () {
-        var h = loadHistory().filter(function (x) { return x.id === b.getAttribute("data-csv"); })[0];
-        if (!h) return;
-        // Jangan sentuh `session`: bisa jadi sesi aktif yang belum diekspor.
-        var fname = (h.pid || "atensio") + "_" + new Date(h.ts).toISOString().slice(0,10) + ".csv";
-        if (downloadCsv(h.csv, fname)) { toast("CSV diunduh: " + fname); }
-        else { showCsvModal(h.csv, h.pid); }
-      });
-    });
-    qsa("[data-del]", wrap).forEach(function (b) {
-      b.addEventListener("click", function () {
-        var id = b.getAttribute("data-del");
-        var hist2 = loadHistory().filter(function (x) { return x.id !== id; });
-        saveHistory(hist2);
-        renderHistory();
-        toast("Sesi dihapus");
-      });
-    });
-  }
 
   function escapeHtml(s) {
     return String(s).replace(/[&<>"']/g, function (c) {
       return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c];
     });
+  }
+
+  // ======================================================================
+  // Perkiraan jarak mata ke kamera (masukan bimbingan: catat bila memungkinkan)
+  // ----------------------------------------------------------------------
+  // Model kamera lubang jarum: jarak = IPD_anak * f / jarak_antar_mata_px, dengan
+  // f = (lebar_gambar / 2) / tan(HFOV / 2). IPD anak dan HFOV webcam adalah ASUMSI
+  // (Pengaturan), jadi angka absolutnya kasar (±20% atau lebih). Perubahan relatif
+  // selama sesi lebih bisa dipercaya (head_scale per sampel).
+  // ======================================================================
+  var distState = { timer: null, last: null, lastAt: 0 };
+  function distanceFromIod(iod) {
+    var cam = gazer && gazer.isReal() ? gazer.cameraInfo() : null;
+    if (!iod || !cam || !cam.width || !CFG.cameraHfovDeg || !CFG.childIpdCm) return null;
+    var f = (cam.width / 2) / Math.tan(CFG.cameraHfovDeg * Math.PI / 360);
+    return CFG.childIpdCm * f / iod;
+  }
+  function median(arr) {
+    if (!arr.length) return null;
+    var a = arr.slice().sort(function (x, y) { return x - y; }), m = a.length >> 1;
+    return a.length % 2 ? a[m] : (a[m - 1] + a[m]) / 2;
+  }
+  function distanceInfo() {
+    var cam = gazer && gazer.isReal() ? gazer.cameraInfo() : null;
+    var calib = distanceFromIod(headRef && headRef.iod);
+    var scales = gazeData.filter(function (d) { return d.phase === "stimulus" && d.hs !== "" && d.hs != null; })
+      .map(function (d) { return +d.hs; }).filter(function (x) { return x > 0; });
+    var ms = median(scales);
+    return { calib: calib, stimulus: calib != null && ms ? calib / ms : null, camW: cam ? cam.width : null };
+  }
+  function fmtDistance() {
+    var d = distanceInfo();
+    if (d.calib == null) return "tidak terukur";
+    return "~" + Math.round(d.calib) + " cm saat kalibrasi" +
+      (d.stimulus != null ? ", ~" + Math.round(d.stimulus) + " cm saat stimulus" : "") + " (perkiraan kasar)";
+  }
+  function startDistanceReadout() {
+    stopDistanceReadout();
+    if (!(gazer && gazer.isReal())) return;
+    gazer.onGaze(function (data) {
+      if (!data || !data.eyeFeatures) return;
+      var p = gazer.poseOf(data.eyeFeatures);
+      if (p) { distState.last = distanceFromIod(p.iod); distState.lastAt = performance.now(); }
+    });
+    distState.timer = setInterval(function () {
+      var fresh = performance.now() - distState.lastAt < 700 && distState.last != null;
+      var cm = fresh ? Math.round(distState.last) : null;
+      $("calNotice").textContent = cm == null ? "Perkiraan jarak: wajah belum terdeteksi."
+        : "Perkiraan jarak mata–kamera: ~" + cm + " cm (target 50–70 cm)" +
+          (cm < 45 ? " — terlalu dekat." : cm > 75 ? " — terlalu jauh." : ".");
+    }, 300);
+  }
+  function stopDistanceReadout() {
+    if (distState.timer) { clearInterval(distState.timer); distState.timer = null; if (gazer) gazer.offGaze(); }
+    distState.last = null;
+    $("calNotice").textContent = "";
   }
 
   // ======================================================================
@@ -1912,76 +2048,20 @@
     if (devState.play) closePlayground(); else openPlayground();
   });
 
-  // ---------- Settings: WebGazer ----------
-  (function initWgSettings() {
-    $("setShowVideo").checked = wgPrefs.showVideo;
-    $("setDevMode").checked = devMode;
-    updateDevUI();
-
-    // Status: real vs simulasi
-    var st = $("wgStatus");
-    if (gazer && gazer.isReal()) {
-      st.textContent = "webgazer.js ter-load (siap)";
-      st.style.color = "var(--good)";
-    } else {
-      st.textContent = "mode simulasi (webgazer.js tidak ter-load)";
-      st.style.color = "var(--warn)";
-    }
-
-    $("setShowVideo").addEventListener("change", function () {
-      wgPrefs.showVideo = this.checked;
-      writePref("atensio_wg_showvideo", this.checked);
-      // Pratinjau hanya boleh tampil di fase atur posisi, tidak saat titik/validasi/tes.
-      if (gazer && currentStep === 2 && calState.phase === "position") gazer.showVideo(this.checked);
-    });
-    $("setDevMode").addEventListener("change", function () {
-      devMode = this.checked;   // titik saat stimulus berlaku mulai rekaman berikutnya
-      writePref("atensio_devmode", this.checked);
-      if (!devMode) clearDevLines();
-      updateDevUI();
-      if (devMode && calState.phase === "done" && devState.valMap) drawValidationMap($("calStage"), devState.valMap, "validasi");
-    });
-
-    $("clearCalib").addEventListener("click", function () {
-      if ($("clearCalib").dataset.confirm === "1") {
-        var ok = gazer ? gazer.clearData() : false;
-        $("clearCalib").dataset.confirm = "0";
-        $("clearCalib").textContent = "Hapus kalibrasi";
-        toast(ok ? "Data kalibrasi dihapus" : "Tidak ada data kalibrasi untuk dihapus");
-      } else {
-        $("clearCalib").dataset.confirm = "1";
-        $("clearCalib").textContent = "Klik lagi untuk konfirmasi";
-        setTimeout(function () {
-          $("clearCalib").dataset.confirm = "0";
-          $("clearCalib").textContent = "Hapus kalibrasi";
-        }, 3500);
-      }
-    });
-  })();
-
-  // ---------- Settings: riwayat ----------
-  $("clearAll").addEventListener("click", function () {
-    if ($("clearAll").dataset.confirm === "1") {
-      saveHistory([]);
-      $("clearAll").dataset.confirm = "0";
-      $("clearAll").textContent = "Hapus semua";
-      toast("Semua riwayat dihapus");
-      renderHistory();
-    } else {
-      $("clearAll").dataset.confirm = "1";
-      $("clearAll").textContent = "Klik lagi untuk konfirmasi";
-      setTimeout(function () {
-        $("clearAll").dataset.confirm = "0";
-        $("clearAll").textContent = "Hapus semua";
-      }, 3500);
-    }
-  });
+  updateDevUI();
+  if (CFG.devAllowed && devMode) toast("Mode developer aktif");
 
   // Lepas kamera saat halaman ditutup.
-  window.addEventListener("beforeunload", function () {
-    if (gazer && gazer.isStarted()) { try { gazer.end(); } catch (e) {} }
+  window.addEventListener("beforeunload", function (e) {
+    if (gazeData.length && !server.uploaded && currentStep >= 3) {
+      e.preventDefault();
+      e.returnValue = "Rekaman belum tersimpan di server.";
+      return e.returnValue;
+    }
+    if (gazer && gazer.isStarted()) { try { gazer.end(); } catch (err) {} }
   });
 
   // ---------- Init ----------
-  showPage("screening");   // halaman awal = alur screening (tahap 1)
+  updateSubjectMode();
+  setStep(1);   // halaman awal = alur screening (tahap 1)
 })();

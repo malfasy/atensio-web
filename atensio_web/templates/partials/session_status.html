@@ -1,0 +1,3 @@
+<span class="badge {{ {'terekam': 'badge--td', 'gagal_kalibrasi': 'badge--asd'}.get(s.status, 'badge--none') }}">{{ s.status_label }}</span>
+{% if s.excluded %}<span class="badge badge--warn" title="{{ s.exclusion_reason }}">dikecualikan</span>{% endif %}
+{% if s.is_simulated %}<span class="badge badge--warn">simulasi</span>{% endif %}

@@ -1,0 +1,12 @@
+<!DOCTYPE html>
+<html lang="id"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>{{ code }} · Atensio</title>
+<style>*,*::before,*::after{box-sizing:border-box}body{margin:0}</style>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Poppins:wght@400;600&display=swap">
+<link rel="stylesheet" href="{{ asset('css/style.css') }}"><link rel="stylesheet" href="{{ asset('css/atensio-web.css') }}"></head>
+<body class="login-page"><main class="login-card card card--pad">
+  <div class="eyebrow">Kode {{ code }}</div>
+  <h1 style="margin:.3em 0 .5em">{% if code == 403 %}Tidak diizinkan{% elif code == 404 %}Tidak ditemukan{% elif code == 419 %}Halaman kedaluwarsa{% else %}Terjadi kesalahan{% endif %}</h1>
+  <p>{{ message }}</p>
+  <a class="btn btn--primary" href="/screening">Kembali ke Screening</a>
+</main></body></html>

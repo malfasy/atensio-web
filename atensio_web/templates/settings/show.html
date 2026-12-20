@@ -1,0 +1,73 @@
+{% extends "layouts/app.html" %}
+{% block title %}Pengaturan{% endblock %}
+{% block content %}
+<section class="page active">
+  <div class="page-head">
+    <div class="eyebrow">Konfigurasi</div>
+    <h1>Pengaturan</h1>
+    <p>Parameter protokol berlaku untuk semua perangkat dan tersimpan di database. Nilai yang berlaku saat sebuah sesi direkam ikut tersimpan di sesi itu, jadi perubahan tidak mengubah sesi lama.</p>
+  </div>
+
+  <div class="card card--pad">
+    <h3 class="card-title">Protokol</h3>
+    {% if not can_edit %}<p class="card-sub">Hanya peneliti yang bisa mengubah nilai ini.</p>{% endif %}
+    <form method="POST" action="{{ url('settings_update') }}">
+      <input type="hidden" name="_token" value="{{ csrf }}">
+      {% for key, spec in specs.items() %}
+        <div class="setting-row">
+          <div class="setting-row__text"><h4>{{ spec[3] }}</h4><p>{{ spec[5] }}</p></div>
+          <div class="setting-row__val setting-input">
+            <input type="number" name="{{ key }}" value="{{ values[key] }}" step="{{ spec[6] }}" {{ 'disabled' if not can_edit }}> <span>{{ spec[4] }}</span>
+          </div>
+        </div>
+      {% endfor %}
+      {% if can_edit %}<div class="form-actions"><button class="btn btn--primary" type="submit">Simpan pengaturan</button></div>{% endif %}
+    </form>
+  </div>
+
+  <div class="card card--pad">
+    <h3 class="card-title">Data untuk menentukan ambang kalibrasi</h3>
+    {% if stats.n == 0 %}
+      <p class="card-sub">Belum ada percobaan kalibrasi dari kamera asli. Setiap percobaan (lolos maupun gagal) dicatat otomatis.</p>
+    {% else %}
+      <p class="card-sub">{{ stats.n }} percobaan kalibrasi dari kamera asli (semua sesi, semua percobaan).</p>
+      <table class="qc-table qc-table--info">
+        <tr><td>Median error</td><td class="num">{{ stats.median }} px</td></tr>
+        <tr><td>Persentil 75 / 90</td><td class="num">{{ stats.p75 }} px / {{ stats.p90 }} px</td></tr>
+        {% for t, pct in stats['pass'] %}<tr><td>Lolos bila ambang ≤ {{ t }} px</td><td class="num">{{ pct }}% percobaan</td></tr>{% endfor %}
+      </table>
+      <p class="card-sub">Persentase ini hanya melihat angka error, belum syarat "semua titik sah".</p>
+    {% endif %}
+  </div>
+
+  <div class="card card--pad settings-stack">
+    <h3 class="card-title">Perangkat ini</h3>
+    <p class="card-sub">Disimpan di browser ini saja.</p>
+    <div class="setting-row">
+      <div class="setting-row__text"><h4>Tampilkan pratinjau kamera</h4><p>Feed webcam + overlay wajah di fase atur posisi, sebelum titik kalibrasi. Selalu disembunyikan selama titik kalibrasi, validasi, dan tes.</p></div>
+      <label class="switch"><input type="checkbox" id="setShowVideo"><span class="switch__track"></span></label>
+    </div>
+    {% if can_edit %}
+    <div class="setting-row">
+      <div class="setting-row__text"><h4>Mode developer</h4><p>Untuk menguji alat, bukan pengambilan data anak: peta validasi, tombol Uji gaze, titik pandangan & garis AOI saat stimulus (status ini dicatat di CSV dan membuat QC tidak lolos).</p></div>
+      <label class="switch"><input type="checkbox" id="setDevMode"><span class="switch__track"></span></label>
+    </div>
+    {% endif %}
+    <div class="setting-row">
+      <div class="setting-row__text"><h4>Hapus data kalibrasi di browser</h4><p>Menghapus sisa model kalibrasi WebGazer di penyimpanan browser (versi lama menyimpannya antar sesi). Kalibrasi baru selalu mulai dari nol.</p></div>
+      <button class="icon-btn icon-btn--danger" id="clearCalib" type="button" data-confirm="Klik lagi untuk konfirmasi" data-webgazer="/assets/webgazer.js">Hapus kalibrasi</button>
+    </div>
+    <p class="card-sub">WebGazer: <span id="wgStatus">—</span> · Ekstraktor biomarker v{{ extractor_version }}</p>
+  </div>
+
+  <div class="card card--pad">
+    <h3 class="card-title">Spesifikasi teknis (protokol)</h3>
+    <div class="setting-row"><div class="setting-row__text"><h4>Webcam</h4></div><div class="setting-row__val">≥ 720p · 25–30 fps</div></div>
+    <div class="setting-row"><div class="setting-row__text"><h4>Jarak mata–layar</h4></div><div class="setting-row__val">50–70 cm</div></div>
+    <div class="setting-row"><div class="setting-row__text"><h4>Kalibrasi / validasi</h4></div><div class="setting-row__val">15 titik × 5 klik · 5 titik baru, awal & akhir</div></div>
+    <div class="setting-row"><div class="setting-row__text"><h4>Fiksasi I-DT</h4></div><div class="setting-row__val">Δ 70 px · 100 ms</div></div>
+    <div class="setting-row"><div class="setting-row__text"><h4>Pencahayaan</h4></div><div class="setting-row__val">≥ 300 lux</div></div>
+  </div>
+</section>
+{% endblock %}
+{% block scripts %}<script src="{{ asset('js/settings.js') }}"></script>{% endblock %}

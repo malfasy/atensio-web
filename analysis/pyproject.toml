@@ -1,0 +1,16 @@
+[project]
+name = "atensio-biomarker"
+dynamic = ["version"]
+description = "Ekstraksi biomarker gaze Atensio dari CSV mentah"
+requires-python = ">=3.10"
+dependencies = ["numpy>=1.24", "pandas>=2.0"]
+
+[tool.setuptools.dynamic]
+version = {attr = "atensio_biomarker.__version__"}
+
+[tool.setuptools.packages.find]
+include = ["atensio_biomarker*"]
+
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"

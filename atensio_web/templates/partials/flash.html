@@ -1,0 +1,6 @@
+{% for kind, msg in flashes %}
+  <div class="alert {{ 'alert--ok' if kind == 'ok' else 'alert--crit' }}" role="status">{{ msg }}</div>
+{% endfor %}
+{% if errors %}
+  <div class="alert alert--crit" role="alert">{% for e in errors.values() %}<div>{{ e }}</div>{% endfor %}</div>
+{% endif %}

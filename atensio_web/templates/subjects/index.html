@@ -1,0 +1,44 @@
+{% extends "layouts/app.html" %}
+{% block title %}Subjek & label{% endblock %}
+{% block content %}
+<section class="page page--wide active">
+  <div class="page-head">
+    <div class="eyebrow">Peneliti</div>
+    <h1>Subjek & label</h1>
+    <p>Label kelompok (ASD/TD) diberikan oleh beberapa psikiater secara terpisah; label akhir adalah mayoritas. Kode subjek tidak memuat label.</p>
+  </div>
+  <form class="filter-bar card" method="GET">
+    <input type="search" name="q" value="{{ q }}" placeholder="Cari kode subjek">
+    <button class="btn btn--primary" type="submit">Cari</button>
+  </form>
+  <div class="card">
+    {% if not pg.items %}
+      <div class="empty-state"><p>Belum ada subjek.</p></div>
+    {% else %}
+    <div class="history-table-wrap">
+      <table class="history">
+        <thead><tr><th>Kode</th><th>Jenis kelamin</th><th>Site</th><th>Sesi terekam</th><th>Penilai</th><th>Label mayoritas</th><th></th></tr></thead>
+        <tbody>
+        {% for sub in pg.items %}
+          {% set c = sub.label_consensus() %}
+          <tr>
+            <td class="strong">{{ sub.code }}</td>
+            <td>{{ sub.sex_label }}</td>
+            <td class="muted">{{ sub.site.code if sub.site else '—' }}</td>
+            <td class="num">{{ sub.sessions|selectattr('status', 'equalto', 'terekam')|list|length }} <span class="muted">/ {{ sub.sessions|length }}</span></td>
+            <td class="num">{{ c.raters }}</td>
+            <td>
+              {% if c.label %}<span class="badge {{ 'badge--asd' if c.label == 'asd' else 'badge--td' }}">{{ protocol.LABELS[c.label] }}</span>
+              {% else %}<span class="muted">{{ 'belum ada mayoritas' if c.raters else 'belum dilabeli' }}</span>{% endif %}
+            </td>
+            <td class="actions"><a class="icon-btn" href="{{ url('subject_show', code=sub.code) }}">Buka</a></td>
+          </tr>
+        {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% endif %}
+  </div>
+  {% with route='subjects_index', query={'q': q} %}{% include "partials/pagination.html" %}{% endwith %}
+</section>
+{% endblock %}

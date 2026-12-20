@@ -1,0 +1,85 @@
+{% extends "layouts/app.html" %}
+{% block title %}Replay {{ s.subject.code }}{% endblock %}
+{% block content %}
+<section class="page page--wide active" id="page-replay">
+  <div class="page-head">
+    <div class="eyebrow">{{ 'Langkah setelah perekaman' if flow else 'Tinjau rekaman' }}</div>
+    <h1>Replay eye tracking</h1>
+    <p>Putar ulang titik pandangan anak selama stimulus, sinkron dengan grafik time series posisi gaze dan AOI. Periksa dulu apakah datanya layak sebelum melihat hasil.</p>
+  </div>
+  <div class="replay-toolbar">
+    <div class="replay-subject" id="rpSubject">Memuat rekaman…</div>
+    <div class="replay-toolbar__actions">
+      {% if flow %}<a class="btn btn--primary" href="{{ url('session_result', uuid=s.uuid) }}">Lanjut ke hasil →</a>
+      {% else %}<a class="btn btn--ghost" href="{{ url('session_result', uuid=s.uuid) }}">Lihat hasil</a>{% endif %}
+      <button type="button" class="btn btn--ghost" id="rpBack" hidden>←</button>
+      <label class="btn btn--ghost" {{ 'hidden' if not researcher }}>Buka file CSV lain<input type="file" id="rpFile" accept=".csv,text/csv" hidden></label>
+      <label class="btn btn--ghost">Muat video stimulus<input type="file" id="rpVideoFile" accept="video/*" hidden></label>
+    </div>
+  </div>
+  <p class="replay-error" id="rpError" hidden></p>
+  <div class="card" id="rpEmpty"><div class="empty-state"><p>Memuat CSV dari server…</p></div></div>
+  <div id="rpBody" hidden>
+    <div class="replay-grid">
+      <div class="card card--pad replay-panel">
+        <div class="replay-panel__title">Titik pandangan di panggung stimulus</div>
+        <div class="replay-stage" id="rpStage">
+          <video id="rpVideo" muted playsinline preload="auto" hidden></video>
+          <canvas id="rpStageCanvas"></canvas>
+        </div>
+        <p class="replay-hint" id="rpVideoHint">Video stimulus belum dimuat, jadi panggung ditampilkan sebagai dua AOI. Pilih "Muat video stimulus" dengan video yang sama seperti saat sesi.</p>
+      </div>
+      <div class="card card--pad replay-panel">
+        <div class="replay-panel__title">Data time series</div>
+        <div class="replay-chart" id="rpChartWrap"><canvas id="rpChart"></canvas></div>
+        <div class="replay-legend">
+          <span><i style="background:var(--sage-deep)"></i>Sosial</span>
+          <span><i style="background:var(--accent)"></i>Geometris</span>
+          <span><i style="background:var(--warm)"></i>Di luar AOI</span>
+          <span><i style="background:var(--border-strong)"></i>Data hilang</span>
+          <span><i style="background:var(--crit)"></i>Posisi waktu</span>
+          {% if result %}<span><i class="legend-fix"></i>Fiksasi (I-DT)</span>{% endif %}
+        </div>
+      </div>
+    </div>
+    <div class="card replay-controls">
+      <button type="button" class="btn btn--primary" id="rpPlay">▶ Putar</button>
+      <input type="range" id="rpSeek" min="0" max="1" step="0.01" value="0" aria-label="Posisi waktu">
+      <span class="replay-time" id="rpTime">0.0 / 0.0 s</span>
+      <select id="rpSpeed" aria-label="Kecepatan putar">
+        <option value="0.5">0,5×</option><option value="1" selected>1×</option><option value="2">2×</option><option value="4">4×</option>
+      </select>
+      <label class="replay-check"><input type="checkbox" id="rpTrail" checked> Jejak 0,5 dtk</label>
+      <label class="replay-check"><input type="checkbox" id="rpAoi" checked> Batas AOI</label>
+      {% if result %}<label class="replay-check"><input type="checkbox" id="rpFix" checked> Fiksasi</label>{% endif %}
+    </div>
+    <p class="replay-readout" id="rpReadout"></p>
+    <div class="test-meta" id="rpStats"></div>
+    <div class="replay-quality" id="rpQuality"></div>
+  </div>
+
+  {% if researcher %}
+    <div class="card card--pad biomarker-card">
+      <div class="card-title-row">
+        <h3 class="card-title">Biomarker gaze</h3>
+        <span class="badge badge--warn">belum ada rentang rujukan</span>
+      </div>
+      {% if result %}
+        <p class="card-sub">Ekstraktor v{{ result.extractor_version }} · dihitung {{ result.computed_at|local_dt }} · I-DT Δ {{ result.params.dispersion_px }} px, durasi min. {{ result.params.min_fix_ms }} ms · {{ result.fixations|length }} fiksasi. Angka ini deskriptif untuk peneliti, belum bisa dibaca sebagai normal/tidak normal.</p>
+        <table class="kv-table">
+          {% for b in biomarkers %}<tr><th>{{ b.label }}</th><td class="num">{{ b.value }}</td><td class="muted">{{ b.note or '' }}</td></tr>{% endfor %}
+        </table>
+        {% if not result.qc_pass %}<p class="alert alert--warn">QC sesi ini tidak lolos ({{ result.qc_reasons }}). Biomarker tetap ditampilkan untuk peninjauan.</p>{% endif %}
+      {% else %}
+        <p class="card-sub">Belum ada hasil ekstraksi ({{ s.extraction_status or 'menunggu' }}). {{ s.extraction_error or '' }}</p>
+        <form method="POST" action="{{ url('session_extract', uuid=s.uuid) }}"><input type="hidden" name="_token" value="{{ csrf }}"><button class="btn btn--ghost">Hitung sekarang</button></form>
+      {% endif %}
+    </div>
+  {% endif %}
+</section>
+{% endblock %}
+{% block scripts %}
+<script>window.ATENSIO_REPLAY = {{ replay_json|safe }};</script>
+<script src="{{ asset('js/replay.js') }}"></script>
+<script src="{{ asset('js/replay-page.js') }}"></script>
+{% endblock %}

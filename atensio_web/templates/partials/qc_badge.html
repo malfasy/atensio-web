@@ -1,0 +1,5 @@
+{% set r = s.current_result %}
+{% if not s.is_recorded %}<span class="muted">—</span>
+{% elif r %}<span class="badge {{ 'badge--td' if r.qc_pass else 'badge--asd' }}">{{ 'Lolos' if r.qc_pass else 'Tidak lolos' }}</span>
+{% elif s.extraction_status == 'gagal' %}<span class="badge badge--warn" title="{{ s.extraction_error }}">ekstraksi gagal</span>
+{% else %}<span class="badge badge--none">{{ s.extraction_status or 'menunggu' }}</span>{% endif %}
