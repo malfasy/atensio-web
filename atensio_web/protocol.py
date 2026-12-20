@@ -1,12 +1,13 @@
 """Aturan protokol Atensio: kelompok usia, kebijakan kalibrasi, label, pengaturan."""
 from __future__ import annotations
 
+import secrets
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from .models import AppSetting
+from .models import AppSetting, ScreeningSession
 
 SUBJECT_CODE_PREFIX = "ATS"
 
@@ -39,6 +40,40 @@ def age_group(age: int) -> str | None:
 
 def age_group_label(key: str | None) -> str:
     return AGE_GROUPS.get(key or "", {}).get("label", key or "")
+
+
+# ---------------------------------------------------------------- stimulus
+# Satu video split-screen (format Jensen et al., 2021): intro penarik perhatian di
+# tengah layar, lalu sosial vs geometris berdampingan. Intro direkam (fase "intro")
+# tapi TIDAK ikut dihitung biomarker. Durasi di bawah hanya dipakai bila file video
+# belum ada (placeholder); bila ada, durasi file yang berlaku.
+STIMULUS_INTRO_S = 10
+STIMULUS_MAIN_S = 50
+STIMULUS_FILES = {"intro": "intro.mp4", "main": "utama.mp4", "main_right": "utama_sosial_kanan.mp4"}
+
+# Sisi sosial diseimbangkan antar anak (Pierce et al., 2011: 50% kiri, 50% kanan).
+SOCIAL_SIDES = ("kiri", "kanan")
+SOCIAL_SIDE_LABELS = {"kiri": "Sosial di kiri", "kanan": "Sosial di kanan"}
+_SIDE_ALIASES = {"kiri": "kiri", "left": "kiri", "kanan": "kanan", "right": "kanan"}
+
+
+def normalize_side(value: Any) -> str | None:
+    return _SIDE_ALIASES.get(str(value or "").strip().lower())
+
+
+def assign_social_side(db: Session) -> str:
+    """Sisi yang lebih jarang dipakai di antara sesi terekam yang tidak dieksklusi;
+    seri -> acak. Menjaga proporsi kiri:kanan mendekati 1:1 sepanjang pengambilan data."""
+    rows = db.execute(
+        select(ScreeningSession.social_side, func.count())
+        .where(ScreeningSession.status == ScreeningSession.RECORDED,
+               ScreeningSession.excluded.is_(False),
+               ScreeningSession.social_side.in_(SOCIAL_SIDES))
+        .group_by(ScreeningSession.social_side)).all()
+    counts = {side: 0 for side in SOCIAL_SIDES}
+    counts.update({side: n for side, n in rows})
+    low = min(counts.values())
+    return secrets.choice([side for side in SOCIAL_SIDES if counts[side] == low])
 
 
 # ---------------------------------------------------------------- pengaturan

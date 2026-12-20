@@ -13,3 +13,7 @@ Thumbs.db
 .vscode/
 .idea/
 .secret_key
+
+# Video stimulus (besar, tidak di-commit)
+stimulus/*.mp4
+stimulus/*.webm

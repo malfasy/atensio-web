@@ -61,6 +61,8 @@ class Config:
     # session_recordings sudah sumber utama, dan salinan ini memakan sebagian besar kuota
     # database. Bisa diisi belakangan: python -m atensio_web samples --all
     store_gaze_samples: bool = field(default_factory=lambda: _bool(os.getenv("STORE_GAZE_SAMPLES"), False))
+    # Folder video stimulus (intro.mp4, utama.mp4, opsional utama_sosial_kanan.mp4).
+    stimulus_dir: Path = field(default_factory=lambda: Path(os.getenv("STIMULUS_DIR") or BASE_DIR / "stimulus"))
 
     @property
     def is_local(self) -> bool:

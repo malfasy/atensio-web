@@ -21,6 +21,7 @@ from ..models import BiomarkerResult, ScreeningSession, Subject, User
 from ..protocol import biomarker_rows
 from ..security import current_user, flash, researcher, verify_csrf
 from ..services import extract_session
+from ..stimulus import main_video_for
 from ..templating import TZ, render, url
 from .common import authorize_view, load_session, require, scope_sessions
 
@@ -87,7 +88,7 @@ def session_replay(uuid: str, request: Request, alur: int = 0, user: User = Depe
     require(s.is_recorded, 404, "Sesi ini belum punya rekaman.")
     result = s.current_result if user.is_researcher else None
     replay_cfg = {"csvUrl": url(request, "session_csv", uuid=s.uuid), "label": f"sesi ke-{s.session_no}",
-                  "fixations": result.fixations if result else []}
+                  "fixations": result.fixations if result else [], "video": main_video_for(s.social_side)}
     # </script> aman: escape '<' di JSON yang ditanam di <script>.
     replay_json = json.dumps(replay_cfg).replace("<", "\\u003c")
     return render(request, "sessions/replay.html", {
