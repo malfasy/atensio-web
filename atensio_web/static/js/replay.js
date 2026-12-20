@@ -17,7 +17,7 @@
 
   var R = {
     data: null, t: 0, playing: false, speed: 1, raf: 0, lastTs: 0,
-    videoUrl: null, videoReady: false, onBack: null, fix: null,
+    videoUrl: null, videoReady: false, videoMirror: false, onBack: null, fix: null,
     chartBase: null, chartGeom: null, dragging: false
   };
 
@@ -504,13 +504,23 @@
   }
   function pause() { if (R.playing) setPlaying(false); }
 
+  // Video stimulus dari server (dipakai sesi ini, termasuk bila dicerminkan).
+  function loadVideoUrl(url, mirror) {
+    if (!url) return;
+    attachVideo(url, !!mirror);
+  }
   function loadVideoFile(file) {
-    var v = $("rpVideo");
     if (R.videoUrl) URL.revokeObjectURL(R.videoUrl);
     R.videoUrl = URL.createObjectURL(file);
+    attachVideo(R.videoUrl, R.videoMirror);   // file lokal: ikut cermin sesi
+  }
+  function attachVideo(src, mirror) {
+    var v = $("rpVideo");
     R.videoReady = false;
+    R.videoMirror = mirror;
+    v.classList.toggle("is-mirrored", mirror);
     v.hidden = false;
-    v.src = R.videoUrl;
+    v.src = src;
     v.onloadedmetadata = function () {
       R.videoReady = true;
       try { v.currentTime = R.t; } catch (e) {}
@@ -581,6 +591,6 @@
     new MutationObserver(relayout).observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
   }
 
-  window.AtensioReplay = { load: load, pause: pause, relayout: relayout, parseCsv: parseCsv, showError: showError };
+  window.AtensioReplay = { load: load, loadVideoUrl: loadVideoUrl, pause: pause, relayout: relayout, parseCsv: parseCsv, showError: showError };
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", init); else init();
 })();

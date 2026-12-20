@@ -74,6 +74,7 @@
       <h4 class="sub-title">Informasi tambahan (tanpa batas lolos)</h4>
       <table class="qc-table qc-table--info">
         <tr><td>Durasi stimulus</td><td class="num">{{ m.durasi_stimulus_s if m.durasi_stimulus_s is not none else '—' }} s</td></tr>
+        <tr><td>Sisi sosial</td><td class="num">{{ s.social_side or '—' }}{% if s.meta and s.meta.get('stimulus_file') %} · {{ s.meta.get('stimulus_file') }}{% if s.meta.get('stimulus_dicerminkan') == '1' %} (dicerminkan){% endif %}{% endif %}</td></tr>
         <tr><td>Error validasi akhir</td><td class="num">{{ (m.error_validasi_akhir_px|num0) ~ ' px' if m.error_validasi_akhir_px is not none else 'tidak dijalankan' }}</td></tr>
         <tr><td>Pergeseran sejak validasi awal</td><td class="num">{{ (m.pergeseran_validasi_px|num0) ~ ' px' if m.pergeseran_validasi_px is not none else '—' }}</td></tr>
         <tr><td>Kepala bergeser dari posisi kalibrasi</td><td class="num">{{ (m.kepala_bergeser_persen ~ '% sampel') if m.kepala_bergeser_persen is not none else '—' }}</td></tr>

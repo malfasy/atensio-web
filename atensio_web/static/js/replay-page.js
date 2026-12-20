@@ -11,6 +11,8 @@
     })
     .then(function (csv) {
       var ok = window.AtensioReplay.load(csv, { label: cfg.label || "", fixations: cfg.fixations || [] });
+      var vid = cfg.video || {};
+      if (ok && vid.url) window.AtensioReplay.loadVideoUrl(vid.url, vid.mirror);
       if (!ok && window.atensioToast) window.atensioToast("CSV tidak bisa diputar ulang");
     })
     .catch(function (e) { window.AtensioReplay.showError(e.message); });

@@ -133,6 +133,8 @@ class ScreeningSession(TimestampMixin, Base):
     stage_height_px: Mapped[float | None] = mapped_column(Float)
     aoi_social: Mapped[dict | None] = mapped_column(Json)
     aoi_geometric: Mapped[dict | None] = mapped_column(Json)
+    # Sisi AOI sosial di layar (kiri/kanan), diseimbangkan antar sesi oleh server.
+    social_side: Mapped[str | None] = mapped_column(String(10))
     n_samples: Mapped[int | None] = mapped_column(Integer)
     n_stimulus_samples: Mapped[int | None] = mapped_column(Integer)
     stimulus_duration_s: Mapped[float | None] = mapped_column(Float)

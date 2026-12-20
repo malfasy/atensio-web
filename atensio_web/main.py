@@ -46,6 +46,9 @@ def create_app() -> FastAPI:
     # Berkas statis di akar URL, sama seperti public/ (WebGazer memuat ./mediapipe/...).
     for d in ("js", "css", "assets", "mediapipe"):
         app.mount(f"/{d}", StaticFiles(directory=STATIC / d), name=f"static_{d}")
+    # Video stimulus: di luar static/ supaya bisa diganti tanpa menyentuh kode.
+    config.stimulus_dir.mkdir(parents=True, exist_ok=True)
+    app.mount("/stimulus", StaticFiles(directory=config.stimulus_dir), name="stimulus")
 
     @app.get("/favicon.png", include_in_schema=False)
     @app.get("/robots.txt", include_in_schema=False)

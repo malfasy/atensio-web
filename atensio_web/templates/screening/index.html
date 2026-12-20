@@ -114,16 +114,18 @@
     <div class="page-head">
       <div class="eyebrow">Tahap 3 dari 4</div>
       <h1>Screening stimulus</h1>
-      <p>Diawali titik fiksasi di tengah, lalu anak menonton video paradigma sosial-vs-geometris sementara pola pandangannya direkam, dan diakhiri validasi singkat untuk mengukur pergeseran. Slot video masih kosong (placeholder) sampai stimulus asli siap.</p>
+      <p>Diawali titik fiksasi di tengah, lalu intro {{ config.stimulus.introSec }} detik untuk menarik perhatian anak ke tengah layar (tidak dihitung), lalu video split-screen sosial vs geometris sementara pola pandangannya direkam, dan diakhiri validasi singkat untuk mengukur pergeseran. Sisi sosial (kiri/kanan) ditentukan sistem supaya seimbang antar anak.{% if not config.stimulus.mainUrl %} <strong>File video stimulus belum dipasang</strong>, jadi slot video tampil sebagai placeholder.{% endif %}</p>
     </div>
     <div class="card card--pad">
       <div class="video-stage" id="videoStage">
         <div class="gaze-dot" id="gazeDot"></div>
         <div class="fix-target" id="fixTarget" hidden></div>
+        <video class="stim-video" id="introVideo" muted playsinline preload="auto" disablepictureinpicture hidden></video>
+        <video class="stim-video" id="stimVideo" muted playsinline preload="auto" disablepictureinpicture hidden></video>
         <div class="video-placeholder" id="videoPh">
           <svg width="52" height="52" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="4" width="20" height="16" rx="2.5"/><path d="m10 9 5 3-5 3V9Z"/></svg>
-          <div class="vp-title">Slot video stimulus</div>
-          <div class="vp-sub">Placeholder — video stimulus belum dimuat</div>
+          <div class="vp-title" id="vpTitle">Slot video stimulus</div>
+          <div class="vp-sub" id="vpSub">Placeholder — video stimulus belum dimuat</div>
         </div>
       </div>
       <div class="progress-track" id="testProgressWrap" hidden><div class="progress-fill" id="testProgress"></div></div>

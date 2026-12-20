@@ -12,7 +12,7 @@ from sqlalchemy.orm import Session
 
 from .gazecsv import CsvError, GazeCsv
 from .models import BiomarkerResult, GazeSample, ScreeningSession, SessionRecording, utcnow
-from .protocol import get_settings, scoring_params
+from .protocol import get_settings, normalize_side, scoring_params
 
 CHUNK = 1000
 EXTRACTOR_VERSION = ab.__version__
@@ -58,6 +58,8 @@ def ingest_recording(db: Session, s: ScreeningSession, csv_text: str, filename: 
     s.stage_height_px = parsed.meta_num("panggung_tinggi")
     s.aoi_social = parsed.meta_box("aoi_sosial_xywh")
     s.aoi_geometric = parsed.meta_box("aoi_geometris_xywh")
+    # Yang benar-benar tampil di layar (dicatat klien) menang atas penugasan server.
+    s.social_side = normalize_side(parsed.meta.get("aoi_sosial_sisi")) or s.social_side
     s.n_samples = len(parsed.rows)
     s.n_stimulus_samples = len(stim)
     s.stimulus_duration_s = round(parsed.stimulus_duration(), 2)

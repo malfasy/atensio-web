@@ -157,3 +157,8 @@ body.et-session .cal-result:not([hidden]) ~ .status-line { display: none; }
 body.et-session .hud-text { max-height: var(--hud-h); overflow: hidden; }
 .et-blocker { background: rgba(255, 248, 234, .88); backdrop-filter: blur(2px); }
 .et-blocker__box { border: 1px solid var(--border); }
+
+/* Video stimulus: mengisi panggung 16:9 tanpa terpotong; versi sosial-kanan bisa dicerminkan. */
+.stim-video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; background: var(--stage-bg); z-index: 1; pointer-events: none; }
+.stim-video[hidden] { display: none; }
+video.is-mirrored { transform: scaleX(-1); }

@@ -14,6 +14,7 @@ from ..models import ScreeningSession, Subject, User, utcnow
 from ..protocol import AGE_MAX, AGE_MIN, age_group, age_group_label, evaluate_calibration, get_settings
 from ..security import current_user, verify_csrf
 from ..services import extract_session, ingest_recording
+from ..stimulus import main_video_for, stimulus_config
 from ..templating import render, url
 from .common import (ValidationFailed, as_float, as_int, as_str, authorize_session, load_session,
                      require)
@@ -35,6 +36,7 @@ def screening_page(request: Request, user: User = Depends(current_user), db: Ses
         "childIpdCm": float(s["child_ipd_cm"]),
         "ageGroups": protocol.AGE_GROUPS,
         "ageMin": AGE_MIN, "ageMax": AGE_MAX,
+        "stimulus": stimulus_config(),
         "urls": {
             "sessionStore": url(request, "session_store"),
             "subjectSearch": url(request, "subject_search"),
@@ -67,6 +69,8 @@ def payload(request: Request, s: ScreeningSession) -> dict:
             "started_at": s.started_at.isoformat() if s.started_at else None,
             "site": s.site.code if s.site else None, "operator": s.operator.name if s.operator else None,
             "status": s.status,
+            "social_side": s.social_side,
+            "main_video": main_video_for(s.social_side),
         },
         "subject": {"code": s.subject.code, "sex": s.subject.sex, "sex_label": s.subject.sex_label},
         "calibration": {"threshold_px": s.calibration_threshold_px, "max_attempts": s.calibration_max_attempts,
@@ -117,7 +121,8 @@ async def session_store(request: Request, user: User = Depends(current_user), db
     s = ScreeningSession(subject=subject, session_no=no, operator_id=user.id, site_id=user.site_id,
                          age_years=age, age_group=age_group(age), note=note, status=ScreeningSession.RUNNING,
                          started_at=utcnow(), calibration_threshold_px=int(st["calibration_threshold_px"]),
-                         calibration_max_attempts=int(st["calibration_max_attempts"]), calibration_attempts=[])
+                         calibration_max_attempts=int(st["calibration_max_attempts"]), calibration_attempts=[],
+                         social_side=protocol.assign_social_side(db))
     db.add(s)
     db.commit()
     return JSONResponse(payload(request, load_session(db, s.uuid)), status_code=201)

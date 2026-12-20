@@ -51,6 +51,8 @@ class Config:
     session_hours: int = field(default_factory=lambda: int(os.getenv("SESSION_HOURS", "8")))
     timezone: str = field(default_factory=lambda: os.getenv("APP_TIMEZONE", "Asia/Jakarta"))
     max_upload_mb: int = field(default_factory=lambda: int(os.getenv("MAX_UPLOAD_MB", "50")))
+    # Folder video stimulus (intro.mp4, utama.mp4, opsional utama_sosial_kanan.mp4).
+    stimulus_dir: Path = field(default_factory=lambda: Path(os.getenv("STIMULUS_DIR") or BASE_DIR / "stimulus"))
 
     @property
     def is_local(self) -> bool:

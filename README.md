@@ -81,7 +81,10 @@ Satu layanan web Python (Render, Railway, Fly.io, VPS, dll.) + database cloud di
    validasi 5 titik baru. Notifikasi: lolos (angka + batas) → lanjut; gagal percobaan 1–2 →
    ulang; gagal ke-3 → sesi dihentikan dan tercatat. Server yang memutuskan dan menyimpan
    **semua** percobaan.
-3. **Screening.** Fiksasi, stimulus, validasi akhir.
+3. **Screening.** Fiksasi → intro 10 detik di tengah layar (direkam sebagai fase `intro`,
+   tidak dihitung biomarker) → video split-screen sosial vs geometris 50 detik → validasi
+   akhir. Sisi sosial (kiri/kanan) ditentukan server: sisi yang lebih jarang dipakai di antara
+   sesi terekam yang tidak dieksklusi, seri → acak, supaya proporsinya mendekati 1:1.
 4. **Simpan.** CSV diunggah otomatis → disimpan mentah + per sampel → QC dan biomarker
    langsung dihitung. Bila gagal, data tetap di halaman; ada tombol coba lagi dan unduh CSV
    cadangan.
@@ -109,13 +112,24 @@ Hitung ulang tidak menghapus hasil lama; yang terbaru ditandai `is_current`.
 Mengubah struktur tabel: ubah `atensio_web/models.py`, lalu
 `alembic revision --autogenerate -m "keterangan"` dan `python -m atensio_web init-db`.
 
+## Video stimulus
+
+Taruh file di folder `stimulus/` (atau folder lain lewat `STIMULUS_DIR`), lihat
+`stimulus/README.md`: `intro.mp4`, `utama.mp4` (sosial di kiri, 1920×1080), dan opsional
+`utama_sosial_kanan.mp4`. Tanpa versi kanan, `utama.mp4` dicerminkan untuk sesi sosial-kanan,
+jadi klip sosial sebaiknya tanpa teks/logo. Tanpa file sama sekali, slot tampil sebagai
+placeholder (10 + 50 detik). File video tidak ikut di-commit; di server, unggah ke
+`STIMULUS_DIR`. Kode pembuat intro dan sisi geometris ada di `tools/stimulus/`.
+
 ## Format CSV (format_versi 2)
 
 Header `# kunci,nilai`, lalu kolom
 `t_ms,wg_ms,fase,video_time_s,valid,gaze_x,gaze_y,stage_x,stage_y,aoi,head_dx,head_dy,head_scale`.
 Header memuat antara lain `kode_subjek`, `sesi_id`, `sesi_ke`, `kelompok_usia`,
 `kalibrasi_ambang_px`, `kalibrasi_riwayat` (satu baris per percobaan), `jarak_estimasi_cm`,
-`jarak_asumsi`, geometri panggung dan AOI.
+`jarak_asumsi`, geometri panggung dan AOI, `aoi_sosial_sisi` (kiri/kanan), dan
+`stimulus_file`, `stimulus_dicerminkan`, `stimulus_intro_detik`. Kolom `fase`: `fiksasi`,
+`intro`, `stimulus`; hanya `stimulus` yang dihitung biomarker, dengan waktu = `video_time_s`.
 
 ## Hal yang masih terbuka
 
@@ -124,7 +138,9 @@ Header memuat antara lain `kode_subjek`, `sesi_id`, `sesi_ke`, `kelompok_usia`,
   % lolos di 100/160/180 px) sebagai bahan justifikasi.
 - **Perkiraan jarak kasar** (asumsi sudut pandang webcam 60° dan jarak antar-pupil anak
   5,2 cm; bisa meleset ±20% atau lebih). Nilai mentah dan asumsinya dicatat di CSV.
-- Video stimulus belum ada (slot placeholder). Rekaman video webcam tidak dibuat.
+- Klip sisi sosial belum ada; `utama.mp4` saat ini masih contoh (sosial = kotak placeholder).
+  Rekaman video webcam tidak dibuat.
+- Proposal menulis usia 6–12 tahun; aplikasi masih 3–10 (balita 3–5, usia SD 6–10).
 - Skor risiko (model RF/XGBoost + SHAP) ditambahkan setelah model dilatih dan divalidasi.
   Bila dipakai rumah sakit untuk keluar skor risiko, perlu izin edar alat kesehatan berbasis
   perangkat lunak (KMK HK.01.07/MENKES/951/2026) dan kepatuhan UU 27/2022 (PDP).
