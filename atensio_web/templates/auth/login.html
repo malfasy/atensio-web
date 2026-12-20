@@ -1,0 +1,38 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Masuk · Atensio</title>
+  <link rel="icon" type="image/png" href="/favicon.png">
+  <style>*,*::before,*::after{box-sizing:border-box}body{margin:0}[hidden]{display:none!important}</style>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Poppins:wght@400;500;600;700&display=swap">
+  <link rel="stylesheet" href="{{ asset('css/style.css') }}">
+  <link rel="stylesheet" href="{{ asset('css/atensio-web.css') }}">
+</head>
+<body class="login-page">
+  <main class="login-card card card--pad">
+    <div class="login-brand">
+      <img src="/assets/logo.png" alt="" width="56" height="48">
+      <div>
+        <div class="brand__name">AtenSio</div>
+        <div class="login-tag">Skrining dini ASD berbasis eye tracking webcam</div>
+      </div>
+    </div>
+    {% if error %}<div class="alert alert--crit">{{ error }}</div>{% endif %}
+    <form method="POST" action="{{ url('login_post', request.query_params) }}">
+      <input type="hidden" name="_token" value="{{ csrf }}">
+      <div class="field">
+        <label for="email">Email</label>
+        <input type="email" id="email" name="email" value="{{ old.email or '' }}" required autofocus autocomplete="username">
+      </div>
+      <div class="field" style="margin-top:14px">
+        <label for="password">Kata sandi</label>
+        <input type="password" id="password" name="password" required autocomplete="current-password">
+      </div>
+      <button class="btn btn--primary btn--block" type="submit">Masuk</button>
+    </form>
+    <p class="login-foot">Akun dibuat oleh peneliti (<code>python -m atensio_web user</code>).</p>
+  </main>
+</body>
+</html>

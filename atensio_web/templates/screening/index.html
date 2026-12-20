@@ -1,0 +1,192 @@
+{% extends "layouts/app.html" %}
+{% block title %}Screening{% endblock %}
+{% block head %}
+  {# WebGazer.js (Brown HCI, GPLv3/LGPLv3) di-bundle lokal. Gagal dimuat -> mode simulasi. #}
+  <script src="/assets/webgazer.js"></script>
+{% endblock %}
+{% block topbar %}
+  <div class="stepper" id="stepper">
+    <div class="step current" data-step="1"><div class="step__dot">1</div><div class="step__label">Data subjek</div></div>
+    <div class="step__line"></div>
+    <div class="step" data-step="2"><div class="step__dot">2</div><div class="step__label">Kalibrasi</div></div>
+    <div class="step__line"></div>
+    <div class="step" data-step="3"><div class="step__dot">3</div><div class="step__label">Screening</div></div>
+    <div class="step__line"></div>
+    <div class="step" data-step="4"><div class="step__dot">4</div><div class="step__label">Simpan & replay</div></div>
+  </div>
+{% endblock %}
+{% block content %}
+<section class="page active" id="page-screening">
+
+  <!-- Tahap 1: Data subjek -->
+  <div class="screen-view" id="view-1">
+    <div class="page-head">
+      <div class="eyebrow">Tahap 1 dari 4</div>
+      <h1>Data subjek</h1>
+      <p>Kode subjek dibuat otomatis (mis. ATS-0001) dan tidak memuat nama anak atau kelompok diagnosis. Anak yang pernah ikut memakai kode yang sama; tiap kedatangan dicatat sebagai sesi baru.</p>
+    </div>
+    <div class="card card--pad">
+      <form id="patientForm" novalidate>
+        <div class="segmented" role="radiogroup" aria-label="Subjek">
+          <label><input type="radio" name="subject_mode" value="baru" checked> <span>Anak baru</span></label>
+          <label><input type="radio" name="subject_mode" value="lama"> <span>Sudah pernah ikut</span></label>
+        </div>
+        <div class="form-grid">
+          <div class="field" id="fieldCode" hidden>
+            <label for="pcode">Kode subjek <span class="req">*</span></label>
+            <input type="text" id="pcode" list="codeList" placeholder="ATS-0001" autocomplete="off" spellcheck="false">
+            <datalist id="codeList"></datalist>
+            <div class="field__hint" id="subjectInfo"></div>
+          </div>
+          <div class="field" id="fieldSex">
+            <label for="psex">Jenis kelamin <span class="req">*</span></label>
+            <select id="psex">
+              <option value="" disabled selected>Pilih…</option>
+              {% for k, v in Subject.SEXES.items() %}
+                <option value="{{ k }}">{{ v }}</option>
+              {% endfor %}
+            </select>
+          </div>
+          <div class="field">
+            <label for="page">Usia saat ini <span class="req">*</span></label>
+            <input type="number" id="page" required min="{{ config.ageMin }}" max="{{ config.ageMax }}" step="1" placeholder="tahun">
+            <div class="field__hint" id="ageGroupHint">Kelompok usia ditentukan otomatis.</div>
+          </div>
+          <div class="field field--full">
+            <label for="pnote">Catatan sesi</label>
+            <textarea id="pnote" placeholder="Kondisi anak, pencahayaan ruangan, catatan pemeriksa…"></textarea>
+          </div>
+        </div>
+        <p class="form-error" id="formError" hidden></p>
+        {% if config.devAllowed %}
+          <p class="dev-warn" id="devWarn" hidden>Mode developer aktif: titik pandangan & garis AOI tampil saat stimulus. Matikan di Pengaturan sebelum mengambil data anak.</p>
+        {% else %}
+          <p id="devWarn" hidden></p>
+        {% endif %}
+        <div class="form-actions">
+          <button type="button" class="btn btn--ghost" id="cancel1">Batal</button>
+          <button type="submit" class="btn btn--primary" id="submit1">Lanjut ke kalibrasi →</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Tahap 2: Kalibrasi -->
+  <div class="screen-view" id="view-2" hidden>
+    <div class="page-head">
+      <div class="eyebrow">Tahap 2 dari 4 · <span class="subject-badge" id="subjectBadge" hidden></span></div>
+      <h1>Kalibrasi eye-tracking</h1>
+      <p>Sesi berjalan dalam layar penuh. Atur posisi duduk anak dulu, lalu gambar (maskot) muncul bergantian di 15 posisi; saat anak menatapnya, klik gambarnya (atau Spasi) 5 kali. Validasi mengukur error di 5 posisi <em>baru</em>. Lolos bila error ≤ {{ config.calibrationThresholdPx }} px dan semua titik sah. Gagal boleh diulang; gagal {{ config.calibrationMaxAttempts }} kali, sesi dihentikan.</p>
+    </div>
+    <div class="card card--pad">
+      <div class="cal-stage" id="calStage">
+        <div class="cal-overlay" id="calOverlay">
+          <div class="cal-overlay__inner">
+            <h3>Siap kalibrasi</h3>
+            <p>Pastikan wajah anak terlihat jelas di webcam, jarak 50–70 cm ke layar, dan ruangan cukup terang. Browser akan meminta izin kamera, lalu sesi masuk mode layar penuh sampai tes selesai.</p>
+            <button class="btn btn--primary" id="startCal">Mulai kalibrasi</button>
+          </div>
+        </div>
+      </div>
+      <div class="test-meta" id="calMeta" hidden>
+        <div class="meta-pill"><div class="meta-pill__label">Titik selesai</div><div class="meta-pill__value"><span id="calDone">0</span> / 15</div></div>
+        <div class="meta-pill"><div class="meta-pill__label">Error validasi (batas ≤ {{ config.calibrationThresholdPx }})</div><div class="meta-pill__value"><span id="calErr">—</span> px</div></div>
+        <div class="meta-pill"><div class="meta-pill__label">Percobaan</div><div class="meta-pill__value"><span id="calAttempt">1</span> / <span id="calAttemptMax">{{ config.calibrationMaxAttempts }}</span></div></div>
+      </div>
+      <div class="hud-text">
+        <p id="calResult" class="cal-result" hidden></p>
+        <p id="calStatus" class="status-line"></p>
+        <p id="calNotice" class="et-notice"></p>
+        <p id="calDev" class="dev-line"></p>
+      </div>
+      <div class="form-actions">
+        <button type="button" class="btn btn--ghost" id="back2">← Kembali</button>
+        <button type="button" class="btn btn--primary" id="calBeginPoints" hidden>Mulai titik kalibrasi →</button>
+        <button type="button" class="btn btn--ghost" id="recal" hidden>Ulangi kalibrasi</button>
+        <button type="button" class="btn btn--ghost btn--dev" id="devPlay" hidden>👁 Uji gaze</button>
+        <button type="button" class="btn btn--primary" id="next2" disabled>Lanjut ke screening →</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Tahap 3: Screening (tes) -->
+  <div class="screen-view" id="view-3" hidden>
+    <div class="page-head">
+      <div class="eyebrow">Tahap 3 dari 4</div>
+      <h1>Screening stimulus</h1>
+      <p>Diawali titik fiksasi di tengah, lalu anak menonton video paradigma sosial-vs-geometris sementara pola pandangannya direkam, dan diakhiri validasi singkat untuk mengukur pergeseran. Slot video masih kosong (placeholder) sampai stimulus asli siap.</p>
+    </div>
+    <div class="card card--pad">
+      <div class="video-stage" id="videoStage">
+        <div class="gaze-dot" id="gazeDot"></div>
+        <div class="fix-target" id="fixTarget" hidden></div>
+        <div class="video-placeholder" id="videoPh">
+          <svg width="52" height="52" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="4" width="20" height="16" rx="2.5"/><path d="m10 9 5 3-5 3V9Z"/></svg>
+          <div class="vp-title">Slot video stimulus</div>
+          <div class="vp-sub">Placeholder — video stimulus belum dimuat</div>
+        </div>
+      </div>
+      <div class="progress-track" id="testProgressWrap" hidden><div class="progress-fill" id="testProgress"></div></div>
+      <div class="test-meta">
+        <div class="meta-pill"><div class="meta-pill__label">Durasi stimulus</div><div class="meta-pill__value"><span id="testTime">0.0</span>s</div></div>
+        <div class="meta-pill"><div class="meta-pill__label">Sampel valid</div><div class="meta-pill__value" id="testSamples">0</div></div>
+        <div class="meta-pill"><div class="meta-pill__label">Est. fps</div><div class="meta-pill__value" id="testFps">—</div></div>
+      </div>
+      <div class="hud-text">
+        <p id="testStatus" class="status-line"></p>
+        <p id="testNotice" class="et-notice"></p>
+        <p id="testDev" class="dev-line"></p>
+      </div>
+      <div class="form-actions">
+        <button type="button" class="btn btn--ghost" id="back3">← Kembali</button>
+        <button type="button" class="btn btn--primary" id="startTest">▶ Mulai screening</button>
+        <button type="button" class="btn btn--primary" id="fixConfirm" hidden>✓ Anak menatap titik</button>
+        <button type="button" class="btn btn--ghost" id="fixSkip" hidden>Lewati fiksasi</button>
+        <button type="button" class="btn btn--ghost" id="pauseTest" hidden>⏸ Jeda</button>
+        <button type="button" class="btn btn--ghost" id="stopTest" hidden>■ Hentikan</button>
+        <button type="button" class="btn btn--ghost" id="postSkip" hidden>Lewati validasi akhir</button>
+        <button type="button" class="btn btn--primary" id="next3" hidden>Simpan & lihat replay →</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Tahap 4: Simpan ke database, lalu replay (sebelum hasil) -->
+  <div class="screen-view" id="view-4" hidden>
+    <div class="page-head">
+      <div class="eyebrow">Tahap 4 dari 4</div>
+      <h1>Simpan rekaman</h1>
+      <p>CSV mentah disimpan ke database, lalu biomarker dan pemeriksaan kualitas data (QC) dihitung oleh layanan scoring. Setelah tersimpan, replay terbuka dulu, baru hasil QC.</p>
+    </div>
+    <div class="card card--pad">
+      <p class="upload-state" id="uploadState">Menyiapkan rekaman…</p>
+      <dl class="summary-list" id="resultSummary"></dl>
+      <div class="form-actions">
+        <button type="button" class="btn btn--ghost" id="exportCsv">⤓ Unduh CSV cadangan</button>
+        <button type="button" class="btn btn--primary" id="saveResult" hidden>↻ Coba simpan lagi</button>
+      </div>
+    </div>
+    <div class="restart-row">
+      <button class="btn btn--ghost" id="restartScreening">↻ Mulai screening baru</button>
+    </div>
+  </div>
+</section>
+{% endblock %}
+{% block overlays %}
+<!-- Sesi pengukuran terputus / dihentikan -->
+<div class="et-blocker" id="etBlocker" hidden>
+  <div class="et-blocker__box">
+    <h3 id="etBlockerTitle">Sesi pengukuran terputus</h3>
+    <p id="etBlockerMsg"></p>
+    <div class="form-actions">
+      <button type="button" class="btn btn--ghost" id="etRecal" hidden>Ulangi kalibrasi</button>
+      <button type="button" class="btn btn--primary" id="etRestore">Kembali ke layar penuh</button>
+      <button type="button" class="btn btn--primary" id="etDone" hidden>Selesai</button>
+    </div>
+  </div>
+</div>
+{% endblock %}
+{% block scripts %}
+<script>window.ATENSIO_CONFIG = {{ config|tojson }};</script>
+<script src="{{ asset('js/webgazer-adapter.js') }}"></script>
+<script src="{{ asset('js/app.js') }}"></script>
+{% endblock %}

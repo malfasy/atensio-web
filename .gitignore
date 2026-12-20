@@ -1,15 +1,15 @@
-# dependencies & build
-node_modules/
-dist/
-build/
-
-# editor
-.vscode/
-.idea/
-
-# OS
+.env
+*.db
+__pycache__/
+.pytest_cache/
+.venv/
+venv/
+*.egg-info/
+*.csv
+!tests/fixtures/*.csv
+tools/browser-sim/out/
 .DS_Store
 Thumbs.db
-
-# data lokal / hasil tes
-*.csv
+.vscode/
+.idea/
+.secret_key

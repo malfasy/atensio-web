@@ -1,0 +1,220 @@
+"""Alur screening 4 tahap: halaman + endpoint JSON yang dipanggil static/js/app.js."""
+from __future__ import annotations
+
+from fastapi import APIRouter, Depends, File, Request, UploadFile
+from fastapi.responses import JSONResponse
+from sqlalchemy import func, select
+from sqlalchemy.orm import Session
+
+from .. import protocol
+from ..config import config
+from ..db import get_db
+from ..gazecsv import CsvError
+from ..models import ScreeningSession, Subject, User, utcnow
+from ..protocol import AGE_MAX, AGE_MIN, age_group, age_group_label, evaluate_calibration, get_settings
+from ..security import current_user, verify_csrf
+from ..services import extract_session, ingest_recording
+from ..templating import render, url
+from .common import (ValidationFailed, as_float, as_int, as_str, authorize_session, load_session,
+                     require)
+
+router = APIRouter()
+AGE_MSG = f"Usia di luar rentang studi ({AGE_MIN}–{AGE_MAX} tahun)."
+
+
+@router.get("/screening", name="screening")
+def screening_page(request: Request, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    s = get_settings(db)
+    cfg = {
+        "csrf": request.session.get("csrf"),
+        "role": user.role,
+        "devAllowed": user.is_researcher,
+        "calibrationThresholdPx": int(s["calibration_threshold_px"]),
+        "calibrationMaxAttempts": int(s["calibration_max_attempts"]),
+        "cameraHfovDeg": float(s["camera_hfov_deg"]),
+        "childIpdCm": float(s["child_ipd_cm"]),
+        "ageGroups": protocol.AGE_GROUPS,
+        "ageMin": AGE_MIN, "ageMax": AGE_MAX,
+        "urls": {
+            "sessionStore": url(request, "session_store"),
+            "subjectSearch": url(request, "subject_search"),
+            "history": url(request, "sessions_index"),
+        },
+    }
+    return render(request, "screening/index.html", {"config": cfg}, user=user)
+
+
+@router.get("/subjek/cari", name="subject_search")
+def subject_search(q: str = "", user: User = Depends(current_user), db: Session = Depends(get_db)):
+    q = q.strip().upper()
+    stmt = select(Subject).order_by(Subject.id.desc()).limit(10)
+    if q:
+        stmt = stmt.where(Subject.code.like(f"%{q}%"))
+    data = []
+    for sub in db.scalars(stmt):
+        recorded = [x for x in sub.sessions if x.status == ScreeningSession.RECORDED]
+        data.append({"code": sub.code, "sex": sub.sex, "sex_label": sub.sex_label, "sessions": len(recorded),
+                     "last_age": sub.sessions[-1].age_years if sub.sessions else None})
+    return {"data": data}
+
+
+def payload(request: Request, s: ScreeningSession) -> dict:
+    u = s.uuid
+    return {
+        "session": {
+            "uuid": u, "session_no": s.session_no, "age_years": s.age_years, "age_group": s.age_group,
+            "age_group_label": age_group_label(s.age_group), "note": s.note,
+            "started_at": s.started_at.isoformat() if s.started_at else None,
+            "site": s.site.code if s.site else None, "operator": s.operator.name if s.operator else None,
+            "status": s.status,
+        },
+        "subject": {"code": s.subject.code, "sex": s.subject.sex, "sex_label": s.subject.sex_label},
+        "calibration": {"threshold_px": s.calibration_threshold_px, "max_attempts": s.calibration_max_attempts,
+                        "attempts_used": s.attempts_used},
+        "urls": {
+            "update": url(request, "session_update", uuid=u),
+            "calibration": url(request, "session_calibration", uuid=u),
+            "cancel": url(request, "session_cancel", uuid=u),
+            "upload": url(request, "session_upload", uuid=u),
+            "replay_flow": url(request, "session_replay", {"alur": 1}, uuid=u),
+            "result": url(request, "session_result", uuid=u),
+        },
+    }
+
+
+@router.post("/screening/sesi", name="session_store", dependencies=[Depends(verify_csrf)])
+async def session_store(request: Request, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    data = await request.json()
+    errors: dict[str, str] = {}
+    mode = data.get("subject_mode")
+    if mode not in ("baru", "lama"):
+        errors["subject_mode"] = "Pilih anak baru atau sudah pernah ikut."
+    code = (as_str(data, "subject_code", 20) or "").upper()
+    sex = data.get("sex")
+    subject = None
+    if mode == "lama":
+        if not code:
+            errors["subject_code"] = "Kode subjek wajib diisi."
+        else:
+            subject = db.scalar(select(Subject).where(Subject.code == code).with_for_update())
+            if subject is None:
+                errors["subject_code"] = "Kode subjek tidak ditemukan."
+    elif mode == "baru" and sex not in Subject.SEXES:
+        errors["sex"] = "Jenis kelamin wajib dipilih."
+    age = as_int(data, "age_years", errors, "Usia", AGE_MIN, AGE_MAX, msg_range=AGE_MSG)
+    note = as_str(data, "note", 2000)
+    if errors:
+        raise ValidationFailed(errors)
+
+    st = get_settings(db)
+    if subject is None:
+        subject = Subject(sex=sex, site_id=user.site_id, created_by=user.id)
+        db.add(subject)
+        db.flush()
+        subject.code = protocol.subject_code(subject.id)
+    no = (db.scalar(select(func.max(ScreeningSession.session_no)).where(
+        ScreeningSession.subject_id == subject.id)) or 0) + 1
+    s = ScreeningSession(subject=subject, session_no=no, operator_id=user.id, site_id=user.site_id,
+                         age_years=age, age_group=age_group(age), note=note, status=ScreeningSession.RUNNING,
+                         started_at=utcnow(), calibration_threshold_px=int(st["calibration_threshold_px"]),
+                         calibration_max_attempts=int(st["calibration_max_attempts"]), calibration_attempts=[])
+    db.add(s)
+    db.commit()
+    return JSONResponse(payload(request, load_session(db, s.uuid)), status_code=201)
+
+
+@router.patch("/screening/sesi/{uuid}", name="session_update", dependencies=[Depends(verify_csrf)])
+async def session_update(uuid: str, request: Request, user: User = Depends(current_user),
+                         db: Session = Depends(get_db)):
+    s = load_session(db, uuid)
+    authorize_session(user, s)
+    require(s.status == ScreeningSession.RUNNING, 409, "Sesi sudah tidak berjalan.")
+    data = await request.json()
+    errors: dict[str, str] = {}
+    age = as_int(data, "age_years", errors, "Usia", AGE_MIN, AGE_MAX, msg_range=AGE_MSG)
+    if errors:
+        raise ValidationFailed(errors)
+    s.age_years, s.age_group, s.note = age, age_group(age), as_str(data, "note", 2000)
+    db.commit()
+    return payload(request, s)
+
+
+@router.post("/screening/sesi/{uuid}/kalibrasi", name="session_calibration", dependencies=[Depends(verify_csrf)])
+async def session_calibration(uuid: str, request: Request, user: User = Depends(current_user),
+                              db: Session = Depends(get_db)):
+    s = load_session(db, uuid)
+    authorize_session(user, s)
+    data = await request.json()
+    errors: dict[str, str] = {}
+    as_int(data, "attempt", errors, "Nomor percobaan", 1)
+    error_px = as_float(data, "error_px", errors, "Error", 0)
+    acc = as_float(data, "accuracy_px", errors, "Akurasi", 0)
+    prec = as_float(data, "precision_px", errors, "Presisi", 0)
+    valid = as_int(data, "valid_points", errors, "Titik sah", 0)
+    total = as_int(data, "total_points", errors, "Jumlah titik", 0)
+    dist = as_float(data, "distance_cm_est", errors, "Perkiraan jarak", 0, 500)
+    if valid is not None and total is not None and valid > total:
+        errors["total_points"] = "Jumlah titik harus ≥ titik sah."
+    if errors:
+        raise ValidationFailed(errors)
+
+    db.refresh(s, with_for_update=True)
+    require(s.status == ScreeningSession.RUNNING, 409, "Sesi sudah tidak berjalan.")
+    require(s.attempts_used < s.calibration_max_attempts, 409, "Batas percobaan kalibrasi sudah habis.")
+    attempt = s.attempts_used + 1   # nomor percobaan dari server, bukan dari klien
+    d = evaluate_calibration(s.calibration_threshold_px, s.calibration_max_attempts, attempt, error_px, valid, total)
+    s.calibration_attempts = [*(s.calibration_attempts or []), {
+        "attempt": attempt, "error_px": error_px, "accuracy_px": acc, "precision_px": prec,
+        "valid_points": valid, "total_points": total, "threshold_px": s.calibration_threshold_px,
+        "pass": d["pass"], "simulated": bool(data.get("simulated")), "distance_cm_est": dist,
+        "at": utcnow().isoformat(),
+    }]
+    if d["pass"]:
+        s.calibration_error_px, s.distance_cm_est = error_px, dist
+    if d["stop"]:
+        s.status = ScreeningSession.CALIBRATION_FAILED
+        s.meta = {**(s.meta or {}), "alasan_dihentikan": f"kalibrasi gagal {attempt} kali"}
+    db.commit()
+    return {**d, "attempt": attempt, "attempts_used": attempt, "max_attempts": s.calibration_max_attempts,
+            "threshold_px": s.calibration_threshold_px, "status": s.status}
+
+
+@router.post("/screening/sesi/{uuid}/batal", name="session_cancel", dependencies=[Depends(verify_csrf)])
+async def session_cancel(uuid: str, request: Request, user: User = Depends(current_user),
+                         db: Session = Depends(get_db)):
+    s = load_session(db, uuid)
+    authorize_session(user, s)
+    try:
+        data = await request.json()
+    except ValueError:
+        data = {}
+    if s.status == ScreeningSession.RUNNING:
+        s.status = ScreeningSession.CANCELLED
+        s.meta = {**(s.meta or {}), "alasan_dihentikan": as_str(data, "reason", 300) or "dibatalkan operator"}
+        db.commit()
+    return {"status": s.status}
+
+
+@router.post("/screening/sesi/{uuid}/rekaman", name="session_upload", dependencies=[Depends(verify_csrf)])
+async def session_upload(uuid: str, request: Request, csv: UploadFile | None = File(None),
+                         user: User = Depends(current_user), db: Session = Depends(get_db)):
+    s = load_session(db, uuid)
+    authorize_session(user, s)
+    if csv is None:
+        raise ValidationFailed({"csv": "File CSV wajib diunggah."})
+    raw = await csv.read(config.max_upload_mb * 1024 * 1024 + 1)
+    if len(raw) > config.max_upload_mb * 1024 * 1024:
+        raise ValidationFailed({"csv": f"File CSV lebih dari {config.max_upload_mb} MB."})
+    require(not s.is_recorded, 409, "Sesi ini sudah punya rekaman.")
+    require(s.status == ScreeningSession.RUNNING, 409, f"Sesi sudah tidak berjalan ({s.status_label}).")
+    require(s.has_passed_calibration, 422, "Sesi belum punya kalibrasi yang lolos.")
+    try:
+        text = raw.decode("utf-8-sig")
+        ingest_recording(db, s, text, csv.filename or f"{s.uuid}.csv")
+    except (CsvError, UnicodeDecodeError) as e:
+        db.rollback()
+        return JSONResponse({"message": f"CSV ditolak: {e}"}, status_code=422)
+    extract_session(db, s)   # QC + biomarker langsung (biasanya < 1 detik)
+    return {"status": ScreeningSession.RECORDED,
+            "replay_url": url(request, "session_replay", {"alur": 1}, uuid=s.uuid),
+            "result_url": url(request, "session_result", uuid=s.uuid)}

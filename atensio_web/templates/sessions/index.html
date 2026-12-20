@@ -1,0 +1,67 @@
+{% extends "layouts/app.html" %}
+{% block title %}Riwayat sesi{% endblock %}
+{% block content %}
+<section class="page page--wide active">
+  <div class="page-head">
+    <div class="eyebrow">Arsip · database</div>
+    <h1>Riwayat sesi</h1>
+    <p>Semua sesi screening yang tercatat, termasuk yang dihentikan karena kalibrasi gagal. Data tidak dihapus; peneliti bisa menandai sesi sebagai dikecualikan dari analisis.</p>
+  </div>
+
+  <form class="filter-bar card" method="GET">
+    <input type="search" name="q" value="{{ filters.q }}" placeholder="Cari kode subjek (ATS-…)">
+    <select name="status">
+      <option value="">Semua status</option>
+      {% for k, v in ScreeningSession.STATUS_LABELS.items() %}
+        <option value="{{ k }}" {{ 'selected' if filters.status == k }}>{{ v }}</option>
+      {% endfor %}
+    </select>
+    <select name="qc">
+      <option value="">QC: semua</option>
+      <option value="lolos" {{ 'selected' if filters.qc == 'lolos' }}>QC lolos</option>
+      <option value="tidak" {{ 'selected' if filters.qc == 'tidak' }}>QC tidak lolos</option>
+    </select>
+    <button class="btn btn--primary" type="submit">Terapkan</button>
+  </form>
+
+  <div class="card">
+    {% if not pg.items %}
+      <div class="empty-state">
+        <p style="font-weight:600;color:var(--fg);">Belum ada sesi</p>
+        <p>Sesi akan muncul di sini setelah data subjek diisi di tahap 1 screening.</p>
+      </div>
+    {% else %}
+    <div class="history-table-wrap">
+      <table class="history">
+        <thead><tr><th>Subjek</th><th>Sesi</th><th>Tanggal</th><th>Usia</th><th>Operator</th><th>Status</th><th>Kalibrasi</th><th>QC</th><th></th></tr></thead>
+        <tbody>
+        {% for s in pg.items %}
+          <tr>
+            <td class="strong">
+              {% if user.is_researcher %}<a href="{{ url('subject_show', code=s.subject.code) }}">{{ s.subject.code }}</a>{% else %}{{ s.subject.code }}{% endif %}
+            </td>
+            <td>ke-{{ s.session_no }}</td>
+            <td class="muted">{{ (s.recorded_at or s.started_at or s.created_at)|local_dt }}</td>
+            <td>{{ s.age_years }} th <span class="muted">· {{ 'balita' if s.age_group == 'balita' else 'usia SD' }}</span></td>
+            <td class="muted">{{ s.operator.name if s.operator else '—' }}</td>
+            <td>{% include "partials/session_status.html" %}</td>
+            <td class="num">
+              {% if s.calibration_error_px is not none %}{{ s.calibration_error_px|num0 }} px <span class="muted">/ ≤{{ s.calibration_threshold_px }}</span>
+              {% else %}<span class="muted">{{ s.attempts_used }}× percobaan</span>{% endif %}
+            </td>
+            <td>{% include "partials/qc_badge.html" %}</td>
+            <td class="actions">
+              {% if s.is_recorded %}<a class="icon-btn" href="{{ url('session_replay', uuid=s.uuid) }}">Replay</a>{% endif %}
+              <a class="icon-btn" href="{{ url('session_result', uuid=s.uuid) }}">Hasil</a>
+              {% if s.is_recorded %}<a class="icon-btn" href="{{ url('session_csv', {'download': 1}, uuid=s.uuid) }}">CSV</a>{% endif %}
+            </td>
+          </tr>
+        {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% endif %}
+  </div>
+  {% with route='sessions_index', query=filters %}{% include "partials/pagination.html" %}{% endwith %}
+</section>
+{% endblock %}

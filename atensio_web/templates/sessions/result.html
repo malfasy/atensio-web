@@ -1,0 +1,141 @@
+{% extends "layouts/app.html" %}
+{% block title %}Hasil {{ s.subject.code }}{% endblock %}
+{% block content %}
+<section class="page active">
+  <div class="page-head">
+    <div class="eyebrow">Hasil sesi · {{ s.subject.code }} · sesi ke-{{ s.session_no }}</div>
+    <h1>Kualitas data sesi</h1>
+    <p>Halaman ini menunjukkan apakah rekaman layak dianalisis: tiap pemeriksaan ditampilkan dengan nilai dan batasnya. Ini bukan hasil diagnosis dan tidak memuat skor risiko.</p>
+  </div>
+
+  <div class="card card--pad">
+    <dl class="summary-list">
+      <div class="summary-row"><dt>Kode subjek</dt><dd>{{ s.subject.code }} (sesi ke-{{ s.session_no }})</dd></div>
+      <div class="summary-row"><dt>Usia</dt><dd>{{ s.age_years }} tahun · {{ protocol.age_group_label(s.age_group) }}</dd></div>
+      <div class="summary-row"><dt>Jenis kelamin</dt><dd>{{ s.subject.sex_label }}</dd></div>
+      <div class="summary-row"><dt>Tanggal</dt><dd>{{ (s.recorded_at or s.started_at)|local_dt }}</dd></div>
+      <div class="summary-row"><dt>Operator</dt><dd>{{ s.operator.name if s.operator else '—' }}{% if s.site %} · {{ s.site.name }}{% endif %}</dd></div>
+      <div class="summary-row"><dt>Status</dt><dd>{% include "partials/session_status.html" %}</dd></div>
+      {% if s.meta and s.meta.alasan_dihentikan and not s.is_recorded %}
+        <div class="summary-row"><dt>Alasan dihentikan</dt><dd>{{ s.meta.alasan_dihentikan }}</dd></div>
+      {% endif %}
+      {% if s.note %}<div class="summary-row"><dt>Catatan</dt><dd>{{ s.note }}</dd></div>{% endif %}
+    </dl>
+  </div>
+
+  <div class="card card--pad">
+    <h3 class="card-title">Kalibrasi</h3>
+    <p class="card-sub">Lolos bila semua titik validasi sah dan error ≤ {{ s.calibration_threshold_px }} px. Maksimal {{ s.calibration_max_attempts }} percobaan.</p>
+    {% if not s.calibration_attempts %}
+      <p class="muted">Belum ada percobaan kalibrasi yang tercatat.</p>
+    {% else %}
+      <table class="qc-table">
+        <thead><tr><th>Percobaan</th><th>Error</th><th>Batas</th><th>Titik sah</th><th>Hasil</th></tr></thead>
+        <tbody>
+        {% for a in s.calibration_attempts %}
+          <tr>
+            <td>ke-{{ a.attempt }}{{ ' (simulasi)' if a.simulated }}</td>
+            <td class="num">{{ (a.error_px|num0) ~ ' px' if a.error_px is not none else 'tidak terukur' }}</td>
+            <td class="num muted">≤ {{ a.threshold_px or s.calibration_threshold_px }} px</td>
+            <td class="num">{{ a.valid_points }}/{{ a.total_points }}</td>
+            <td><span class="qc-flag {{ 'qc-flag--ok' if a['pass'] else 'qc-flag--bad' }}">{{ 'Lolos' if a['pass'] else 'Tidak lolos' }}</span></td>
+          </tr>
+        {% endfor %}
+        </tbody>
+      </table>
+    {% endif %}
+  </div>
+
+  {% if s.is_recorded %}
+  <div class="card card--pad" id="qcCard" data-status-url="{{ url('session_status', uuid=s.uuid) }}">
+    <h3 class="card-title">Pemeriksaan kualitas data (QC)</h3>
+    {% if result %}
+      {% set m = result.metrics %}
+      <div class="qc-verdict {{ 'qc-verdict--ok' if result.qc_pass else 'qc-verdict--bad' }}">
+        {{ '✓ Data layak dianalisis' if result.qc_pass else '✗ Data belum layak dianalisis' }}
+        {% if not result.qc_pass %}<span>{{ result.qc_reasons }}</span>{% endif %}
+      </div>
+      <table class="qc-table">
+        <thead><tr><th>Pemeriksaan</th><th>Nilai</th><th>Batas</th><th>Status</th></tr></thead>
+        <tbody>
+        {% for c in result.quality_checks %}
+          <tr>
+            <td>{{ c.label }}</td>
+            <td class="num strong">{{ c.display }}</td>
+            <td class="num muted">{{ c.rule|rule_text }}</td>
+            <td><span class="qc-flag {{ 'qc-flag--ok' if c['pass'] else 'qc-flag--bad' }}">{{ 'Memenuhi' if c['pass'] else 'Di luar batas' }}</span></td>
+          </tr>
+        {% endfor %}
+        {% if s.is_simulated %}
+          <tr><td>Sumber gaze</td><td class="num strong">simulasi</td><td class="num muted">kamera (WebGazer)</td><td><span class="qc-flag qc-flag--bad">Di luar batas</span></td></tr>
+        {% endif %}
+        </tbody>
+      </table>
+      <h4 class="sub-title">Informasi tambahan (tanpa batas lolos)</h4>
+      <table class="qc-table qc-table--info">
+        <tr><td>Durasi stimulus</td><td class="num">{{ m.durasi_stimulus_s if m.durasi_stimulus_s is not none else '—' }} s</td></tr>
+        <tr><td>Error validasi akhir</td><td class="num">{{ (m.error_validasi_akhir_px|num0) ~ ' px' if m.error_validasi_akhir_px is not none else 'tidak dijalankan' }}</td></tr>
+        <tr><td>Pergeseran sejak validasi awal</td><td class="num">{{ (m.pergeseran_validasi_px|num0) ~ ' px' if m.pergeseran_validasi_px is not none else '—' }}</td></tr>
+        <tr><td>Kepala bergeser dari posisi kalibrasi</td><td class="num">{{ (m.kepala_bergeser_persen ~ '% sampel') if m.kepala_bergeser_persen is not none else '—' }}</td></tr>
+        <tr><td>Perkiraan jarak mata–kamera</td><td class="num">{{ ('~' ~ (s.distance_cm_est|num0) ~ ' cm (kasar)') if s.distance_cm_est else 'tidak terukur' }}</td></tr>
+      </table>
+      <p class="card-sub">Ekstraktor v{{ result.extractor_version }} · dihitung {{ result.computed_at|local_dt }}</p>
+    {% elif s.extraction_status == 'gagal' %}
+      <p class="alert alert--crit">Perhitungan QC gagal: {{ s.extraction_error }}. Rekaman sudah tersimpan; peneliti bisa menghitung ulang.</p>
+    {% else %}
+      <p class="upload-state upload-state--busy" id="qcWaiting">QC sedang dihitung…</p>
+    {% endif %}
+  </div>
+  {% endif %}
+
+  <div class="form-actions form-actions--left">
+    {% if s.is_recorded %}
+      <a class="btn btn--ghost" href="{{ url('session_replay', uuid=s.uuid) }}">▶ Replay</a>
+      <a class="btn btn--ghost" href="{{ url('session_csv', {'download': 1}, uuid=s.uuid) }}">⤓ Unduh CSV</a>
+    {% endif %}
+    <a class="btn btn--primary" href="{{ url('screening') }}">↻ Screening baru</a>
+  </div>
+
+  {% if researcher %}
+    <div class="card card--pad researcher-tools">
+      <h3 class="card-title">Untuk peneliti</h3>
+      <div class="tool-row">
+        {% if s.is_recorded %}
+          <form method="POST" action="{{ url('session_extract', uuid=s.uuid) }}"><input type="hidden" name="_token" value="{{ csrf }}">
+            <button class="btn btn--ghost" type="submit">Hitung ulang biomarker & QC</button>
+          </form>
+        {% endif %}
+        <a class="btn btn--ghost" href="{{ url('subject_show', code=s.subject.code) }}">Subjek & label {{ s.subject.code }}</a>
+      </div>
+      <form method="POST" action="{{ url('session_exclusion', uuid=s.uuid) }}" class="exclusion-form">
+        <input type="hidden" name="_token" value="{{ csrf }}">
+        <input type="hidden" name="excluded" value="{{ 0 if s.excluded else 1 }}">
+        {% if not s.excluded %}
+          <div class="field"><label for="exclusion_reason">Kecualikan dari analisis (data tetap disimpan)</label>
+            <input type="text" id="exclusion_reason" name="exclusion_reason" placeholder="Alasan, mis. anak menangis sejak menit pertama"></div>
+          <button class="btn btn--ghost" type="submit">Tandai dikecualikan</button>
+        {% else %}
+          <p>Dikecualikan: {{ s.exclusion_reason }}</p>
+          <button class="btn btn--ghost" type="submit">Hapus tanda eksklusi</button>
+        {% endif %}
+      </form>
+    </div>
+  {% endif %}
+</section>
+{% endblock %}
+{% block scripts %}
+<script>
+  (function () {
+    var card = document.getElementById("qcCard");
+    if (!card || !document.getElementById("qcWaiting")) return;
+    var tries = 0;
+    var timer = setInterval(function () {
+      if (++tries > 40) { clearInterval(timer); document.getElementById("qcWaiting").textContent = "QC belum selesai. Muat ulang halaman ini nanti."; return; }
+      fetch(card.getAttribute("data-status-url"), { headers: { Accept: "application/json" }, credentials: "same-origin" })
+        .then(function (r) { return r.json(); })
+        .then(function (j) { if (j.extraction_status && j.extraction_status !== "menunggu") { clearInterval(timer); location.reload(); } })
+        .catch(function () {});
+    }, 3000);
+  })();
+</script>
+{% endblock %}

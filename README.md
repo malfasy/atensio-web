@@ -1,181 +1,138 @@
 # Atensio
 
-Alat skrining dini Gangguan Spektrum Autisme (ASD) pada anak berbasis *eye-tracking* webcam.
-Mengukur pola atensi visual anak terhadap stimulus sosial-vs-geometris menggunakan WebGazer.js.
+Alat skrining dini Gangguan Spektrum Autisme (ASD) pada anak berbasis eye tracking webcam
+(WebGazer.js). Mengukur pola atensi visual anak terhadap stimulus sosial vs geometris.
 
-Ini **kerangka frontend (Layer 1)** dari arsitektur tiga lapis pada proposal. Backend
-(FastAPI) dan database (PostgreSQL) menyusul setelah alur eye-tracking terbukti jalan.
+Arsitektur sesuai proposal TA: **antarmuka web JavaScript + WebGazer.js → backend Python
+FastAPI → PostgreSQL**. Satu aplikasi Python menangani halaman web, API, dan ekstraksi
+biomarker; modul biomarkernya (`analysis/atensio_biomarker`) sama dengan yang dipakai untuk
+analisis dan training model, jadi nilainya identik.
 
-## Menjalankan
+| Folder | Isi |
+|---|---|
+| `atensio_web/` | Aplikasi FastAPI: rute, model database, template Jinja2, `static/` (JS eye tracking, CSS, WebGazer, MediaPipe) |
+| `analysis/` | Modul Python `atensio_biomarker`: I-DT (Δ 70 px, 100 ms), 6 biomarker, QC, CLI |
+| `migrations/` | Migrasi database (Alembic) |
+| `tests/` | Tes pytest (alur penuh, kalibrasi, label, pengaturan, migrasi) |
+| `tools/` | Pembuat CSV contoh, uji alur di Chrome headless |
 
-Browser hanya mengizinkan akses webcam dari `http://localhost` atau `https://`,
-BUKAN dari `file://` (buka HTML langsung). Jadi app perlu disajikan lewat
-*local server* kecil. Tidak perlu XAMPP, hosting, atau domain — localhost sudah
-cukup dan dianggap "secure context" oleh browser sama seperti HTTPS.
+## Menjalankan di laptop (Windows)
 
-**Cara cepat (VS Code - direkomendasikan):**
-1. Install ekstensi **Live Server** (oleh Ritwick Dey) di VS Code.
-2. Klik kanan `index.html` -> **Open with Live Server**.
-3. Terbuka otomatis di `http://127.0.0.1:5500` -> itu local server-nya.
+Kebutuhan: Python 3.10 atau lebih baru. Tidak perlu PHP, Composer, atau PostgreSQL di laptop:
+database lokal memakai SQLite (satu file `atensio.db`).
 
-**Cara manual (terminal, kalau ada Python):**
-```bash
-cd atensio-project
-python -m http.server 5500
-# lalu buka http://localhost:5500
-```
-
-Buka di **Google Chrome**. Chrome akan minta izin kamera; izinkan.
-
-> Cek address bar: harus `http://localhost...` atau `http://127.0.0.1...`.
-> Kalau masih `file:///...`, berarti belum lewat local server dan kamera bisa ditolak.
->
-> XAMPP TIDAK diperlukan (itu untuk PHP/MySQL). Kalau tetap mau pakai, taruh folder
-> di `htdocs/` lalu buka `http://localhost/atensio-project/` — hasilnya sama saja.
-
-## Struktur
+Buka terminal (PowerShell / terminal VS Code) di folder proyek:
 
 ```
-atensio-project/
-├── index.html              # kerangka halaman + 4 view screening
-├── css/
-│   └── style.css           # styling, palet dari logo, Poppins, mode gelap/terang
-├── js/
-│   ├── app.js              # navigasi, alur, kalibrasi, perekaman, CSV, history
-│   └── webgazer-adapter.js # pembungkus API WebGazer
-├── assets/
-│   ├── logo.png            # logo AtenSio (hati + rumah)
-│   └── webgazer.js         # library WebGazer resmi (bundle lokal)
-└── README.md
+python -m venv .venv
+.venv\Scripts\python -m pip install -r requirements-dev.txt
+copy .env.example .env
+.venv\Scripts\python -m atensio_web init-db
+.venv\Scripts\python -m atensio_web demo
+.venv\Scripts\python -m uvicorn atensio_web.main:app --reload --port 8000
 ```
 
-## Tampilan
+Buka **http://localhost:8000** di Chrome. Login demo: `operator@atensio.test` atau
+`peneliti@atensio.test`, sandi `atensio-demo`. Kamera hanya diizinkan browser dari
+`localhost` atau `https`.
 
-- Font **Poppins** (Google Fonts).
-- Palet diambil dari logo: sage `#BAC7B6`, soft blue `#B8C9DD`.
-- Sidebar: **Screening** dan **History**; Pengaturan + toggle mode gelap/terang di
-  bagian bawah. Sidebar bisa diciutkan (tombol tiga garis) dan jadi drawer di layar kecil.
-- Stepper di atas: Data Input -> Kalibrasi -> Screening -> Export Output.
+Venv tidak perlu "diaktifkan"; semua perintah memanggil `.venv\Scripts\python` langsung, jadi
+tidak terhalang pengaturan keamanan PowerShell. Di Mac/Linux ganti `.venv\Scripts\python`
+dengan `.venv/bin/python` dan `copy` dengan `cp`.
 
-## Status fitur
+Tes: `.venv\Scripts\python -m pytest`
 
-Sudah jalan (WebGazer.js asli, bukan simulasi):
-- Sidebar collapsible (Dashboard, Screening, Riwayat, Pengaturan) + mode gelap/terang
-- Alur 4 tahap: data pasien -> kalibrasi -> tes -> hasil
-- **Sesi layar penuh**: dari "Mulai kalibrasi" sampai rekaman selesai, kalibrasi,
-  validasi, fiksasi, dan stimulus memakai panggung 16:9 yang SAMA (tanpa scroll) dengan
-  bilah kontrol pemeriksa di bawah. Ukuran viewport dikunci saat titik kalibrasi pertama
-  muncul; keluar layar penuh / ukuran jendela berubah menghentikan kalibrasi, menjeda
-  stimulus, dan memutus validasi akhir (jumlahnya dicatat `# interupsi_geometri`).
-- **Atur posisi**: sebelum titik kalibrasi, pratinjau kamera besar di tengah layar +
-  kotak umpan balik WebGazer (hijau = kedua mata di dalam kotak, merah = di luar).
-  Hanya di fase ini anak melihat wajahnya sendiri.
-- **Kalibrasi 15 titik** nyata dengan target maskot emoji besar yang muncul bergantian
-  (satu per satu). Tiap posisi diklik 5x (atau Spasi) saat anak menatapnya, memanggil
-  `webgazer.recordScreenPosition(x, y, 'click')` di pusat posisi target (dihitung dari
-  persen panggung, jadi animasi maskot tidak menggeser data; 1 klik = 1 sampel; klik
-  saat wajah tidak terdeteksi tidak dihitung). Klik dalam 0,8 dtk setelah maskot pindah
-  diabaikan (mata anak belum sampai di target). Window regresi ridge WebGazer
-  3.5.3 bawaannya hanya 50 sampel klik terakhir, jadi adapter memperbesarnya ke 75
-  (modifikasi field internal `windowSize`, dipasang ulang setiap `clearData()`)
-  supaya 15 x 5 = 75 sampel semuanya dipakai. Tiap subjek mulai dari model
-  kosong (`clearData()`).
-- **Validasi awal & akhir** (target maskot, hanya ditatap) di 5 titik BARU (bukan titik kalibrasi; 30/70% x 20/80% +
-  tengah-atas), 2,5 dtk per titik, sampel langsung dari `setGazeListener`, 1 dtk
-  pertama tiap titik dibuang (waktu reaksi + gerak mata + lag Kalman). Dilaporkan error
-  (rata-rata jarak sampel ke target), akurasi (jarak pusat sebaran ke target), presisi
-  (sebaran), dan pose kepala. Titik dengan < 10 sampel tidak sah. Lolos = semua titik
-  sah dan error <= 180 px; maks 3 percobaan. Validasi akhir (setelah stimulus, bisa
-  dilewati) memakai titik yang sama dan menghitung **pergeseran** = jarak pusat gaze akhir
-  ke pusat gaze awal per titik.
-- **Pemantau posisi kepala**: acuan = rata-rata posisi & jarak antar-mata di gambar
-  kamera selama klik kalibrasi (WebGazer hanya melihat isi potongan mata, jadi kepala
-  yang bergeser membuat prediksi meleset). Saat validasi & tes, pemeriksa mendapat
-  peringatan teks di bilah kontrol bila pusat mata bergeser > 0,5 jarak antar-mata atau
-  jarak ke kamera berubah > 15%, atau wajah tidak terdeteksi. Pose per sampel dicatat
-  di CSV (`head_dx`, `head_dy`, `head_scale`).
-- **Fiksasi sebelum stimulus**: titik di tengah panggung; pemeriksa menekan "Anak menatap
-  titik" (atau Spasi) saat anak melihatnya, gaze 0,2–1,2 dtk setelahnya diukur. Bila
-  sah dan stabil (presisi <= 150 px), offset-nya (target - pusat gaze) menggantikan
-  koreksi validasi awal untuk `stage_x/stage_y`/AOI selama stimulus (drift correction).
-  Tanpa konfirmasi 10 dtk, stimulus jalan dengan koreksi validasi awal. Koordinat
-  `gaze_x/gaze_y` di CSV selalu mentah, jadi koreksi bisa diulang offline.
-- **Perekaman gaze** nyata dari webcam via `webgazer.setGazeListener`, termasuk baris
-  saat wajah tidak terdeteksi (`valid=0`) dan `wg_ms` (waktu WebGazer setelah frame
-  kamera ditangkap)
-- **Pause / Resume** stimulus via `webgazer.pause()` / `webgazer.resume()` (durasi jeda
-  tidak dihitung ke linimasa)
-- Kalibrasi **tidak** disimpan antar sesi (`webgazer.saveDataAcrossSessions(false)`):
-  data kalibrasi anak lain tidak terbawa, dan crop gambar mata tidak tersimpan di browser
-- **Hapus kalibrasi** via `webgazer.clearData()` di Pengaturan
-- Di luar fase atur posisi semua tampilan WebGazer disembunyikan dari anak, dan kursor
-  disembunyikan di panggung selama pengukuran. Titik gaze WebGazer tidak pernah tampil.
-  Smoothing Kalman (`applyKalmanFilter`) aktif.
-- **Mode developer** (Pengaturan, default mati; untuk menguji alat, bukan data anak). Hanya
-  menampilkan, tidak mengubah model/kalibrasi/metrik:
-  - bilah kontrol menampilkan data langsung: koordinat gaze mentah, koreksi, Hz, wajah
-    terdeteksi, pose kepala, jumlah sampel di model;
-  - setelah validasi awal & akhir: **peta validasi** (target, prediksi tiap sampel,
-    rata-rata, garis bias, error per titik). Titik langsung sengaja tidak tampil SAAT
-    validasi karena mata cenderung mengejarnya;
-  - tombol **Uji gaze** setelah validasi: titik pandangan langsung + ekor 1 dtk + jarak ke
-    ujung kursor dan ke 9 titik acuan. Klik/gerak mouse di sini tidak melatih model
-    (listener mouse WebGazer sudah dilepas);
-  - saat stimulus: titik gaze + garis AOI (statusnya dicatat `# overlay_uji_terlihat_saat_tes`).
-  Saat menyala, formulir data subjek menampilkan peringatan dan bilah kontrol bergaris oranye.
-- Header CSV (format_versi 2) memuat geometri sesi (layar penuh, viewport, layar, DPR,
-  posisi panggung), kamera aktual, konfigurasi WebGazer, acuan & ambang posisi kepala,
-  validasi awal/akhir per titik, fiksasi, dan koreksi yang dipakai.
-- Simpan sesi ke Riwayat (localStorage) + export CSV data gaze
-- Fallback: kalau `webgazer.js` gagal dimuat, aplikasi otomatis mode simulasi; CSV-nya
-  ditandai `# sumber_gaze,SIMULASI ...` supaya tidak tercampur dengan data asli
+## Database cloud (PostgreSQL)
 
-Masih placeholder / menyusul:
-- **Slot video stimulus** masih kosong. Untuk memasang video asli, lihat bagian di bawah.
-- **Biomarker & skor risiko** (SPI, TFF, durasi/jumlah fiksasi, glance count, kecepatan
-  gaze) belum dihitung. Perlu pipeline di backend (I-DT -> AOI -> biomarker -> model).
+Aplikasi pengambilan data dan aplikasi final memakai **database yang sama**.
 
-## Arsitektur integrasi WebGazer
+1. Buat proyek PostgreSQL (mis. Supabase atau Neon), salin *connection string*-nya.
+2. Isi `.env`:
+   ```
+   DATABASE_URL=postgresql://USER:PASSWORD@HOST:5432/postgres?sslmode=require
+   ```
+3. `.venv\Scripts\python -m pip install -r requirements-cloud.txt` (driver psycopg)
+4. `.venv\Scripts\python -m atensio_web init-db` (membuat tabel lewat Alembic)
+5. Buat akun sungguhan:
+   `.venv\Scripts\python -m atensio_web user email@rs.id --role peneliti --site LAWANG`
 
-Semua pemanggilan WebGazer dibungkus di `js/webgazer-adapter.js` (objek
-`window.Atensio.gazer`), jadi `js/app.js` tidak memanggil `webgazer.*` langsung.
-Ini memudahkan ganti/tes dan menjaga mode simulasi tetap jalan. Pemetaan API:
+CSV mentah tiap sesi disimpan **di database** (`session_recordings`, dengan SHA-256), bukan di
+disk server, supaya ikut terbawa ke aplikasi final. Salinan per sampel ada di `gaze_samples`.
+Satu sesi kira-kira 1–1,5 MB. Catatan paket gratis Supabase: database 500 MB per proyek dan
+proyek di-pause bila tidak ada aktivitas seminggu; ekspor/backup data secara berkala.
 
-| Atensio.gazer         | WebGazer resmi                        |
-|-----------------------|---------------------------------------|
-| `init(opts)`          | `begin()` + set `params.*`            |
-| `onGaze(cb)`          | `setGazeListener(cb)`                 |
-| `offGaze()`           | `clearGazeListener()`                 |
-| `recordClick(x,y)`    | `recordScreenPosition(x,y,'click')`  |
-| `pause()` / `resume()`| `pause()` / `resume()`               |
-| `end()`               | `end()`                              |
-| `clearData()`         | `clearData()`                        |
-| `showVideo/...`       | `showVideo/showFaceOverlay/...`      |
+## Deploy ke server
 
-Default: tracker MediaPipe Facemesh + regresi ridge (bawaan WebGazer).
+Satu layanan web Python (Render, Railway, Fly.io, VPS, dll.) + database cloud di atas.
 
-> **Catatan model:** file model MediaPipe Facemesh (WASM + data) ada di
-> `mediapipe/face_mesh/` dan dimuat lokal, jadi eye-tracking jalan offline.
+- Perintah build: `pip install -r requirements-cloud.txt`
+- Perintah rilis (sekali per deploy): `python -m atensio_web init-db`
+- Perintah start: `uvicorn atensio_web.main:app --host 0.0.0.0 --port $PORT --proxy-headers --forwarded-allow-ips="*"`
+- Environment: `APP_ENV=production`, `DATABASE_URL=...`, `SECRET_KEY=<acak panjang>`,
+  `SESSION_HTTPS_ONLY=true`. Wajib HTTPS (kamera tidak jalan di http selain localhost).
+- Cek kesehatan: `GET /health`
 
-## Memasang video stimulus (nanti)
+## Alur screening
 
-Di `index.html` bagian `#videoStage`, ganti `#videoPh` dengan:
-```html
-<video id="stimVideo" playsinline style="width:100%;height:100%;object-fit:contain;"></video>
+1. **Data subjek.** Anak baru: kode otomatis `ATS-0001`, ... (tanpa ASD/TD). Anak yang pernah
+   ikut: "Sudah pernah ikut" + kodenya → sesi baru (sesi ke-2, dst.). Usia 3–10 tahun,
+   kelompok usia otomatis (balita 3–5, usia SD 6–10).
+2. **Kalibrasi.** Atur posisi (dengan perkiraan jarak mata–kamera), 15 titik × 5 klik,
+   validasi 5 titik baru. Notifikasi: lolos (angka + batas) → lanjut; gagal percobaan 1–2 →
+   ulang; gagal ke-3 → sesi dihentikan dan tercatat. Server yang memutuskan dan menyimpan
+   **semua** percobaan.
+3. **Screening.** Fiksasi, stimulus, validasi akhir.
+4. **Simpan.** CSV diunggah otomatis → disimpan mentah + per sampel → QC dan biomarker
+   langsung dihitung. Bila gagal, data tetap di halaman; ada tombol coba lagi dan unduh CSV
+   cadangan.
+5. **Replay** terbuka dulu, lalu **Hasil**.
+
+| | Operator | Peneliti |
+|---|---|---|
+| Screening, riwayat, replay | ✓ | ✓ |
+| Hasil: QC dengan nilai dan batas | ✓ | ✓ |
+| Biomarker + fiksasi di replay ("belum ada rentang rujukan") | | ✓ |
+| Subjek & label psikiater (mayoritas, peringatan incorporation bias) | | ✓ |
+| Pengaturan protokol, hitung ulang, eksklusi, mode developer | | ✓ |
+
+## Perintah
+
 ```
-Set `src`-nya ke file di `assets/`. `app.js` otomatis memakai `stimVideo.duration`
-sebagai durasi stimulus dan `stimVideo.currentTime` sebagai `video_time` di CSV, serta
-memutar/menjeda video seiring tombol tes (video baru diputar setelah fiksasi). Bila
-nanti ada beberapa video, panggil fiksasi (`runFixation`) sebelum tiap video supaya
-tiap video punya data koreksi pergeseran sendiri.
+python -m atensio_web init-db                        buat/perbarui tabel
+python -m atensio_web user EMAIL --role peneliti --site KODE
+python -m atensio_web extract --failed               hitung ulang yang belum/gagal
+python -m atensio_web extract --all                  hitung ulang semua (mis. versi ekstraktor naik)
+```
 
-## Parameter protokol (halaman Pengaturan)
+Hitung ulang tidak menghapus hasil lama; yang terbaru ditandai `is_current`.
 
-Webcam >=720p 25-30fps, jarak mata-layar 50-70 cm, kalibrasi 15 titik x 5 klik dengan
-error <=180 px (maks 3 percobaan), AOI >=15% layar, fiksasi I-DT dispersion 70 px / durasi
-minimum 100 ms, pencahayaan >=300 lux.
+Mengubah struktur tabel: ubah `atensio_web/models.py`, lalu
+`alembic revision --autogenerate -m "keterangan"` dan `python -m atensio_web init-db`.
+
+## Format CSV (format_versi 2)
+
+Header `# kunci,nilai`, lalu kolom
+`t_ms,wg_ms,fase,video_time_s,valid,gaze_x,gaze_y,stage_x,stage_y,aoi,head_dx,head_dy,head_scale`.
+Header memuat antara lain `kode_subjek`, `sesi_id`, `sesi_ke`, `kelompok_usia`,
+`kalibrasi_ambang_px`, `kalibrasi_riwayat` (satu baris per percobaan), `jarak_estimasi_cm`,
+`jarak_asumsi`, geometri panggung dan AOI.
+
+## Hal yang masih terbuka
+
+- **Ambang kalibrasi belum final.** Default 180 px; proposal menyebut ≤ 100 px. Ubah di
+  Pengaturan. Halaman Pengaturan menampilkan sebaran error semua percobaan (median, P75, P90,
+  % lolos di 100/160/180 px) sebagai bahan justifikasi.
+- **Perkiraan jarak kasar** (asumsi sudut pandang webcam 60° dan jarak antar-pupil anak
+  5,2 cm; bisa meleset ±20% atau lebih). Nilai mentah dan asumsinya dicatat di CSV.
+- Video stimulus belum ada (slot placeholder). Rekaman video webcam tidak dibuat.
+- Skor risiko (model RF/XGBoost + SHAP) ditambahkan setelah model dilatih dan divalidasi.
+  Bila dipakai rumah sakit untuk keluar skor risiko, perlu izin edar alat kesehatan berbasis
+  perangkat lunak (KMK HK.01.07/MENKES/951/2026) dan kepatuhan UU 27/2022 (PDP).
 
 ## Privasi
 
-Semua data (identitas subjek anonim + rekaman gaze) tersimpan di `localStorage`
-perangkat ini saja. Tidak ada data yang dikirim ke server mana pun pada versi ini.
+Tidak ada nama anak. Kode subjek tidak memuat kelompok diagnosis. Akses per peran, cookie
+login bertanda tangan, CSRF di semua aksi, HTTPS wajib di server. Mode developer tercatat di
+CSV dan membuat QC tidak lolos.
+
+WebGazer.js: Brown HCI, GPLv3 / LGPLv3 (`atensio_web/static/assets/webgazer.js`).

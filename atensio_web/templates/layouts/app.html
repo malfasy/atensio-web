@@ -1,0 +1,103 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <title>{% block title %}Atensio{% endblock %} · Atensio</title>
+  <link rel="icon" type="image/png" href="/favicon.png">
+  <style>
+    *, *::before, *::after { box-sizing: border-box; }
+    :root { color-scheme: light; }
+    body { margin: 0; }
+    img { max-width: 100%; }
+    [hidden] { display: none !important; }
+  </style>
+  <script>
+    // Tema dipasang sebelum halaman tampil. Default terang.
+    var t = null; try { t = localStorage.getItem("atensio_theme"); } catch (e) {}
+    document.documentElement.setAttribute("data-theme", t || "light");
+  </script>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Poppins:wght@300;400;500;600;700&display=swap">
+  <link rel="stylesheet" href="{{ asset('css/style.css') }}">
+  <link rel="stylesheet" href="{{ asset('css/atensio-web.css') }}">
+  {% block head %}{% endblock %}
+</head>
+<body>
+<div class="app">
+  <aside class="sidebar" id="sidebar">
+    <div class="sidebar__top">
+      <a class="brand" href="{{ url('screening') }}">
+        <img class="brand__mark" src="/assets/logo.png" alt="Atensio" width="40" height="34">
+        <div class="brand__text">
+          <span class="brand__name">AtenSio</span>
+          <span class="brand__tag">Webcam-based Eye Tracking<br>Screening untuk Deteksi Dini ASD</span>
+        </div>
+      </a>
+      <button class="collapse-btn" id="collapseBtn" aria-label="Lebarkan atau ciutkan menu" title="Lebarkan/ciutkan menu">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="4" y1="7" x2="20" y2="7"/><line x1="4" y1="12" x2="20" y2="12"/><line x1="4" y1="17" x2="20" y2="17"/></svg>
+      </button>
+    </div>
+    <nav class="sidebar__nav">
+      <a class="nav-item {{ 'active' if nav == 'screening' }}" href="{{ url('screening') }}">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>
+        <span class="nav-item__label">Screening</span>
+      </a>
+      <a class="nav-item {{ 'active' if nav.startswith('session') }}" href="{{ url('sessions_index') }}">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2 2 7l10 5 10-5-10-5Z"/><path d="m2 17 10 5 10-5"/><path d="m2 12 10 5 10-5"/></svg>
+        <span class="nav-item__label">Riwayat sesi</span>
+      </a>
+      {% if user.is_researcher %}
+      <a class="nav-item {{ 'active' if nav.startswith('subject') }}" href="{{ url('subjects_index') }}">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
+        <span class="nav-item__label">Subjek & label</span>
+      </a>
+      {% endif %}
+    </nav>
+    <div class="sidebar__foot">
+      <a class="nav-item {{ 'active' if nav.startswith('settings') }}" href="{{ url('settings') }}">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z"/></svg>
+        <span class="nav-item__label">Pengaturan</span>
+      </a>
+      <button class="nav-item" id="themeToggle" type="button">
+        <svg id="themeIcon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79Z"/></svg>
+        <span class="nav-item__label" id="themeLabel">Mode gelap</span>
+      </button>
+      <div class="user-chip" title="{{ user.email }}">
+        <span class="user-chip__avatar">{{ user.name[:1]|upper }}</span>
+        <span class="user-chip__text nav-item__label">
+          <strong>{{ user.name }}</strong>
+          <small>{{ user.role_label }}{% if user.site %} · {{ user.site.code }}{% endif %}</small>
+        </span>
+      </div>
+      <form method="POST" action="{{ url('logout') }}">
+        <input type="hidden" name="_token" value="{{ csrf }}">
+        <button class="nav-item" type="submit">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><path d="m16 17 5-5-5-5"/><path d="M21 12H9"/></svg>
+          <span class="nav-item__label">Keluar</span>
+        </button>
+      </form>
+    </div>
+  </aside>
+
+  <main class="main" id="main">
+    <header class="topbar" id="topbar">
+      <button class="topbar__menu" id="menuBtn" aria-label="Buka menu">
+        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="4" y1="7" x2="20" y2="7"/><line x1="4" y1="12" x2="20" y2="12"/><line x1="4" y1="17" x2="20" y2="17"/></svg>
+      </button>
+      {% block topbar %}{% endblock %}
+    </header>
+    <div class="main__inner">
+      {% include "partials/flash.html" %}
+      {% block content %}{% endblock %}
+    </div>
+  </main>
+</div>
+{% block overlays %}{% endblock %}
+<div class="scrim" id="scrim" hidden></div>
+<div class="toast" id="toast"></div>
+<script src="{{ asset('js/layout.js') }}"></script>
+{% block scripts %}{% endblock %}
+</body>
+</html>
