@@ -60,7 +60,8 @@ def upgrade() -> None:
     sa.ForeignKeyConstraint(['created_by'], ['users.id'], ondelete='SET NULL'),
     sa.ForeignKeyConstraint(['site_id'], ['sites.id'], ondelete='SET NULL'),
     sa.PrimaryKeyConstraint('id'),
-    sa.UniqueConstraint('code')
+    sa.UniqueConstraint('code'),
+    sqlite_autoincrement=True,   # id (= kode ATS-xxxx) tidak dipakai ulang setelah subjek dihapus
     )
     op.create_table('screening_sessions',
     sa.Column('id', sa.Integer(), nullable=False),

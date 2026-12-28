@@ -1,9 +1,11 @@
 """Perintah administrasi Atensio.
 
-  python -m atensio_web init-db                 buat/perbarui tabel (alembic upgrade head)
+  python -m atensio_web init-db                 buat/perbarui tabel (alembic upgrade head) + RLS
   python -m atensio_web user EMAIL --role peneliti --site ITS [--name ...] [--password ...]
-  python -m atensio_web demo                    akun demo (lokal saja)
+  python -m atensio_web demo                    akun demo (database SQLite lokal saja)
   python -m atensio_web extract --failed | --all | UUID ...
+  python -m atensio_web export [--out FILE.zip] [--tanpa-rekaman]
+  python -m atensio_web samples --all | UUID ...   isi tabel gaze_samples dari CSV tersimpan
 """
 from __future__ import annotations
 
@@ -11,12 +13,12 @@ import argparse
 import getpass
 import re
 import sys
-from pathlib import Path
+from datetime import datetime
 
 from sqlalchemy import func, or_, select
 
 from .config import BASE_DIR, config
-from .db import SessionLocal
+from .db import SessionLocal, enable_rls, engine
 from .models import ScreeningSession, Site, User
 from .security import hash_password
 
@@ -28,6 +30,11 @@ def init_db() -> int:
     cfg.set_main_option("script_location", str(BASE_DIR / "migrations"))
     command.upgrade(cfg, "head")
     print("Database siap (alembic upgrade head).")
+    # Tabel yang ditambah migrasi berikutnya juga harus tertutup dari REST API otomatis.
+    with engine.begin() as conn:
+        added = enable_rls(conn)
+    if added:
+        print("Row Level Security diaktifkan untuk: " + ", ".join(added))
     return 0
 
 
@@ -90,6 +97,34 @@ def extract(uuids: list[str], failed: bool, all_: bool) -> int:
         return 1 if bad else 0
 
 
+def export(out: str | None, include_raw: bool) -> int:
+    from .export import write_export
+    out = out or f"atensio_dataset_{datetime.now():%Y%m%d_%H%M}.zip"
+    with SessionLocal() as db:
+        n = write_export(db, out, include_raw=include_raw)
+    print(f"Ekspor selesai: {out} ({n['sessions']} sesi, {n['recordings']} rekaman mentah, "
+          f"{n['attempts']} percobaan kalibrasi, {n['labels']} label).")
+    return 0
+
+
+def samples(uuids: list[str], all_: bool) -> int:
+    from .services import fill_gaze_samples
+    if not uuids and not all_:
+        print("Sebutkan UUID sesi, atau pakai --all.", file=sys.stderr)
+        return 2
+    with SessionLocal() as db:
+        stmt = select(ScreeningSession).where(ScreeningSession.status == ScreeningSession.RECORDED).order_by(
+            ScreeningSession.id)
+        if uuids:
+            stmt = stmt.where(ScreeningSession.uuid.in_(uuids))
+        total = 0
+        for s in db.scalars(stmt).all():
+            total += fill_gaze_samples(db, s)
+            db.expunge_all()   # lepas CSV mentah dari memori sebelum sesi berikutnya
+        print(f"gaze_samples terisi: {total} baris.")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="python -m atensio_web")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -105,6 +140,12 @@ def main(argv: list[str] | None = None) -> int:
     e.add_argument("uuid", nargs="*")
     e.add_argument("--failed", action="store_true")
     e.add_argument("--all", action="store_true")
+    x = sub.add_parser("export", help="ekspor dataset + CSV mentah ke ZIP (analisis/cadangan)")
+    x.add_argument("--out", help="nama file ZIP (default atensio_dataset_TANGGAL.zip)")
+    x.add_argument("--tanpa-rekaman", action="store_true", help="tanpa CSV mentah (hanya tabel)")
+    g = sub.add_parser("samples", help="isi tabel gaze_samples dari CSV tersimpan")
+    g.add_argument("uuid", nargs="*")
+    g.add_argument("--all", action="store_true")
     a = ap.parse_args(argv)
 
     if a.cmd == "init-db":
@@ -119,8 +160,12 @@ def main(argv: list[str] | None = None) -> int:
         print(f"Akun {usr.email} ({usr.role_label}) siap.")
         return 0
     if a.cmd == "demo":
-        if not config.is_local:
-            print("Akun demo hanya untuk APP_ENV=local.", file=sys.stderr)
+        # Sandi demo tertulis di README: jangan pernah sampai ke database bersama/cloud,
+        # walaupun APP_ENV di .env lupa diganti dari "local".
+        if not config.is_local or not config.is_sqlite:
+            print("Akun demo hanya untuk APP_ENV=local DAN database SQLite lokal "
+                  "(DATABASE_URL kosong). Untuk database cloud buat akun sungguhan: "
+                  "python -m atensio_web user EMAIL --role ...", file=sys.stderr)
             return 1
         upsert_user("operator@atensio.test", "operator", "atensio-demo", "Operator Demo", "ITS")
         upsert_user("peneliti@atensio.test", "peneliti", "atensio-demo", "Peneliti Demo", "ITS")
@@ -128,6 +173,10 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if a.cmd == "extract":
         return extract(a.uuid, a.failed, a.all)
+    if a.cmd == "export":
+        return export(a.out, not a.tanpa_rekaman)
+    if a.cmd == "samples":
+        return samples(a.uuid, a.all)
     return 1
 
 

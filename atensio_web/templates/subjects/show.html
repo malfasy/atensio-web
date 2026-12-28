@@ -102,5 +102,36 @@
       <div class="form-actions"><button class="btn btn--primary" type="submit">Simpan label</button></div>
     </form>
   </div>
+
+  <div class="card card--pad danger-card" id="hapus">
+    <h3 class="card-title">Hapus semua data subjek</h3>
+    <p class="card-sub">Untuk penarikan persetujuan oleh orang tua/wali, data uji coba, atau subjek ganda. Semua sesi, CSV mentah, hasil biomarker, dan label {{ sub.code }} dihapus permanen dari database. Yang tersisa hanya catatan penghapusan (kode, jumlah, alasan) untuk pelaporan alur partisipan. Bila hanya ingin mengeluarkan sesi dari analisis, pakai <em>Tandai dikecualikan</em> di halaman hasil.</p>
+    <form method="POST" action="{{ url('subject_delete', code=sub.code) }}">
+      <input type="hidden" name="_token" value="{{ csrf }}">
+      <div class="form-grid">
+        <div class="field">
+          <label for="reason">Alasan <span class="req">*</span></label>
+          <select id="reason" name="reason" required>
+            <option value="" disabled {{ 'selected' if not old.reason }}>Pilih…</option>
+            {% for k, v in deletion_reasons.items() %}<option value="{{ k }}" {{ 'selected' if old.reason == k }}>{{ v }}</option>{% endfor %}
+          </select>
+          {% if errors.reason %}<div class="field__hint field__hint--warn">{{ errors.reason }}</div>{% endif %}
+        </div>
+        <div class="field">
+          <label for="confirm_code">Ketik <strong>{{ sub.code }}</strong> untuk konfirmasi <span class="req">*</span></label>
+          <input type="text" id="confirm_code" name="confirm_code" autocomplete="off" spellcheck="false" required>
+          {% if errors.confirm_code %}<div class="field__hint field__hint--warn">{{ errors.confirm_code }}</div>{% endif %}
+        </div>
+        <div class="field field--full">
+          <label for="reason_note">Catatan</label>
+          <input type="text" id="reason_note" name="reason_note" maxlength="1000" value="{{ old.reason_note or '' }}" placeholder="mis. surat penarikan persetujuan tanggal …">
+          {% if errors.reason_note %}<div class="field__hint field__hint--warn">{{ errors.reason_note }}</div>{% endif %}
+        </div>
+      </div>
+      <div class="form-actions">
+        <button class="btn btn--danger" type="submit" data-confirm="Klik lagi: hapus permanen {{ sub.code }}">Hapus semua data {{ sub.code }}</button>
+      </div>
+    </form>
+  </div>
 </section>
 {% endblock %}

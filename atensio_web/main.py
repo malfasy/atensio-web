@@ -30,6 +30,8 @@ def create_app() -> FastAPI:
         resp.headers.setdefault("X-Frame-Options", "DENY")
         resp.headers.setdefault("Referrer-Policy", "same-origin")
         resp.headers.setdefault("Permissions-Policy", "camera=(self), microphone=()")
+        if config.https_only:
+            resp.headers.setdefault("Strict-Transport-Security", "max-age=31536000")
         return resp
 
     for r in (auth.router, screening.router, sessions.router, subjects.router, settings.router):

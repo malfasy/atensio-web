@@ -1,14 +1,14 @@
 from __future__ import annotations
 
 from fastapi import APIRouter, Depends, Request
-from fastapi.responses import RedirectResponse
+from fastapi.responses import JSONResponse, RedirectResponse
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from ..db import get_db
 from ..models import User
-from ..security import (login_throttle, login_user, logout_user, optional_user, verify_csrf,
-                        verify_password)
+from ..security import (csrf_token, current_user, login_throttle, login_user, logout_user, optional_user,
+                        verify_csrf, verify_password)
 from ..templating import render
 
 router = APIRouter()
@@ -39,6 +39,14 @@ async def login(request: Request, db: Session = Depends(get_db)):
     if not nxt.startswith("/") or nxt.startswith("//"):
         nxt = "/screening"
     return RedirectResponse(nxt, status_code=303)
+
+
+@router.get("/csrf", name="csrf_refresh")
+def csrf_refresh(request: Request, user=Depends(current_user)):
+    """Token CSRF sesi login saat ini. Dipakai app.js setelah login ulang di tab lain,
+    supaya rekaman yang masih di halaman bisa dikirim tanpa memuat ulang (data hilang).
+    Hanya bisa dibaca dari situs ini sendiri (tanpa CORS)."""
+    return JSONResponse({"csrf": csrf_token(request)}, headers={"Cache-Control": "no-store"})
 
 
 @router.post("/logout", name="logout", dependencies=[Depends(verify_csrf)])

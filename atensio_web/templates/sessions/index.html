@@ -5,8 +5,23 @@
   <div class="page-head">
     <div class="eyebrow">Arsip · database</div>
     <h1>Riwayat sesi</h1>
-    <p>Semua sesi screening yang tercatat, termasuk yang dihentikan karena kalibrasi gagal. Data tidak dihapus; peneliti bisa menandai sesi sebagai dikecualikan dari analisis.</p>
+    <p>Semua sesi screening yang tercatat{% if not user.is_researcher %} di lokasi Anda{% endif %}, termasuk yang dihentikan karena kalibrasi gagal. Data tidak dihapus; peneliti bisa menandai sesi sebagai dikecualikan dari analisis.</p>
   </div>
+
+  {% if user.is_researcher %}
+  <div class="card card--pad export-card">
+    <div class="card-title-row">
+      <div>
+        <h3 class="card-title">Ekspor dataset</h3>
+        <p class="card-sub">ZIP berisi tabel sesi + QC + biomarker + label mayoritas, semua percobaan kalibrasi, label per penilai, dan CSV mentah. Untuk analisis/training dan cadangan berkala.</p>
+      </div>
+      <div class="tool-row">
+        <a class="btn btn--primary" href="{{ url('dataset_export', {'rekaman': 1}) }}">⤓ Dataset + CSV mentah</a>
+        <a class="btn btn--ghost" href="{{ url('dataset_export', {'rekaman': 0}) }}">⤓ Tabel saja</a>
+      </div>
+    </div>
+  </div>
+  {% endif %}
 
   <form class="filter-bar card" method="GET">
     <input type="search" name="q" value="{{ filters.q }}" placeholder="Cari kode subjek (ATS-…)">

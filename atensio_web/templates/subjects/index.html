@@ -40,5 +40,26 @@
     {% endif %}
   </div>
   {% with route='subjects_index', query={'q': q} %}{% include "partials/pagination.html" %}{% endwith %}
+
+  {% if deletions %}
+  <div class="card card--pad">
+    <h3 class="card-title">Catatan penghapusan data</h3>
+    <p class="card-sub">Subjek yang datanya sudah dihapus permanen. Dipakai untuk melaporkan alur partisipan (mis. jumlah penarikan persetujuan).</p>
+    <table class="qc-table">
+      <thead><tr><th>Kode</th><th>Waktu</th><th>Alasan</th><th>Sesi / rekaman / label</th><th>Oleh</th></tr></thead>
+      <tbody>
+      {% for d in deletions %}
+        <tr>
+          <td class="strong">{{ d.subject_code }}</td>
+          <td class="muted">{{ d.deleted_at|local_dt }}</td>
+          <td>{{ d.reason_label }}{% if d.reason_note %} <span class="muted">· {{ d.reason_note }}</span>{% endif %}</td>
+          <td class="num">{{ d.n_sessions }} / {{ d.n_recordings }} / {{ d.n_labels }}</td>
+          <td class="muted">{{ d.deleter.name if d.deleter else '—' }}</td>
+        </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% endif %}
 </section>
 {% endblock %}

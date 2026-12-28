@@ -57,6 +57,7 @@
             <textarea id="pnote" placeholder="Kondisi anak, pencahayaan ruangan, catatan pemeriksa…"></textarea>
           </div>
         </div>
+        <p class="field__hint" id="subjectLockNote" hidden></p>
         <p class="form-error" id="formError" hidden></p>
         {% if config.devAllowed %}
           <p class="dev-warn" id="devWarn" hidden>Mode developer aktif: titik pandangan & garis AOI tampil saat stimulus. Matikan di Pengaturan sebelum mengambil data anak.</p>
@@ -103,6 +104,7 @@
         <button type="button" class="btn btn--ghost" id="back2">← Kembali</button>
         <button type="button" class="btn btn--primary" id="calBeginPoints" hidden>Mulai titik kalibrasi →</button>
         <button type="button" class="btn btn--ghost" id="recal" hidden>Ulangi kalibrasi</button>
+        <button type="button" class="btn btn--primary" id="calRetrySave" hidden>↻ Coba simpan lagi</button>
         <button type="button" class="btn btn--ghost btn--dev" id="devPlay" hidden>👁 Uji gaze</button>
         <button type="button" class="btn btn--primary" id="next2" disabled>Lanjut ke screening →</button>
       </div>

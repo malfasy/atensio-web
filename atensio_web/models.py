@@ -62,6 +62,9 @@ class Subject(TimestampMixin, Base):
     """Satu anak = satu subjek. Anak yang datang lagi = subjek sama, sesi baru.
     Kode otomatis (ATS-0001) tanpa informasi kelompok; label di subject_labels."""
     __tablename__ = "subjects"
+    # Kode = id. SQLite tanpa AUTOINCREMENT memakai ulang id terbesar yang dihapus (anak baru
+    # akan mendapat kode subjek yang sudah dihapus). PostgreSQL memakai sequence: aman.
+    __table_args__ = {"sqlite_autoincrement": True}
     SEXES = {"L": "Laki-laki", "P": "Perempuan"}
 
     id: Mapped[int] = mapped_column(primary_key=True)
@@ -178,6 +181,14 @@ class ScreeningSession(TimestampMixin, Base):
     def has_passed_calibration(self) -> bool:
         return any(a.get("pass") for a in (self.calibration_attempts or []))
 
+    @property
+    def calibration_ready(self) -> bool:
+        """Percobaan TERAKHIR lolos. Model WebGazer yang dipakai stimulus adalah hasil
+        kalibrasi terakhir (tiap percobaan mulai dari model kosong), jadi lolos di
+        percobaan sebelumnya tidak cukup bila sesudahnya kalibrasi diulang dan gagal."""
+        attempts = self.calibration_attempts or []
+        return bool(attempts) and bool(attempts[-1].get("pass"))
+
 
 class SessionRecording(TimestampMixin, Base):
     """CSV mentah = sumber utama. Disimpan di database supaya ikut ke aplikasi final."""
@@ -246,6 +257,33 @@ class SubjectLabel(TimestampMixin, Base):
     labeled_on: Mapped[date | None] = mapped_column(Date)
     entered_by: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
     subject: Mapped[Subject] = relationship(back_populates="labels")
+
+
+class SubjectDeletion(Base):
+    """Catatan penghapusan data subjek (mis. orang tua menarik persetujuan). Datanya
+    sendiri sudah terhapus; yang tersisa hanya kode pseudonim, jumlah, dan alasan,
+    untuk pelaporan alur partisipan di skripsi."""
+    __tablename__ = "subject_deletions"
+    REASONS = {
+        "tarik_persetujuan": "Orang tua/wali menarik persetujuan",
+        "data_uji": "Data uji coba alat (bukan subjek penelitian)",
+        "salah_input": "Salah input / subjek ganda",
+        "lainnya": "Lainnya",
+    }
+    id: Mapped[int] = mapped_column(primary_key=True)
+    subject_code: Mapped[str] = mapped_column(String(20))
+    n_sessions: Mapped[int] = mapped_column(Integer)
+    n_recordings: Mapped[int] = mapped_column(Integer)
+    n_labels: Mapped[int] = mapped_column(Integer)
+    reason: Mapped[str] = mapped_column(String(30))
+    reason_note: Mapped[str | None] = mapped_column(Text)
+    deleted_by: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    deleted_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    deleter: Mapped[User | None] = relationship()
+
+    @property
+    def reason_label(self) -> str:
+        return self.REASONS.get(self.reason, self.reason)
 
 
 class AppSetting(Base):

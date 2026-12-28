@@ -6,11 +6,11 @@ from datetime import date
 
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import RedirectResponse
-from sqlalchemy import select
-from sqlalchemy.orm import Session, selectinload
+from sqlalchemy import delete, func, select
+from sqlalchemy.orm import Session, load_only, selectinload
 
 from ..db import get_db
-from ..models import Subject, SubjectLabel, User
+from ..models import ScreeningSession, SessionRecording, Subject, SubjectDeletion, SubjectLabel, User
 from ..protocol import LABEL_BASES, LABELS
 from ..security import flash, researcher, verify_csrf
 from ..templating import render, url
@@ -23,18 +23,59 @@ router = APIRouter()
 @router.get("/subjek", name="subjects_index")
 def subjects_index(request: Request, q: str = "", page: int = 1, user: User = Depends(researcher),
                    db: Session = Depends(get_db)):
-    stmt = select(Subject).options(selectinload(Subject.labels), selectinload(Subject.sessions),
-                                   selectinload(Subject.site)).order_by(Subject.id.desc())
+    stmt = select(Subject).options(
+        selectinload(Subject.labels), selectinload(Subject.site),
+        selectinload(Subject.sessions).options(load_only(ScreeningSession.id, ScreeningSession.subject_id,
+                                                         ScreeningSession.session_no, ScreeningSession.status)),
+    ).order_by(Subject.id.desc())
     if q.strip():
         stmt = stmt.where(Subject.code.like(f"%{q.strip().upper()}%"))
-    return render(request, "subjects/index.html", {"pg": paginate(db, stmt, page, 30), "q": q}, user=user)
+    deletions = list(db.scalars(select(SubjectDeletion).options(selectinload(SubjectDeletion.deleter))
+                                .order_by(SubjectDeletion.id.desc()).limit(50)))
+    return render(request, "subjects/index.html", {"pg": paginate(db, stmt, page, 30), "q": q,
+                                                   "deletions": deletions}, user=user)
 
 
 def _show(request: Request, db: Session, user: User, subject: Subject, errors=None, old=None, status=200):
     return render(request, "subjects/show.html", {
         "sub": subject, "consensus": subject.label_consensus(), "errors": errors or {}, "old": old or {},
-        "today": date.today().isoformat(),
+        "today": date.today().isoformat(), "deletion_reasons": SubjectDeletion.REASONS,
     }, status_code=status, user=user)
+
+
+@router.post("/subjek/{code}/hapus", name="subject_delete", dependencies=[Depends(verify_csrf)])
+async def subject_delete(code: str, request: Request, user: User = Depends(researcher), db: Session = Depends(get_db)):
+    """Hapus SEMUA data satu subjek (sesi, CSV mentah, sampel, hasil, label), mis. karena
+    orang tua menarik persetujuan. Tidak bisa dibatalkan; yang tersisa hanya catatan
+    pseudonim di subject_deletions."""
+    sub = load_subject(db, code)
+    form = await request.form()
+    reason = str(form.get("reason") or "")
+    note = str(form.get("reason_note") or "").strip()[:1000] or None
+    confirm = str(form.get("confirm_code") or "").strip().upper()
+    errors = {}
+    if reason not in SubjectDeletion.REASONS:
+        errors["reason"] = "Pilih alasan penghapusan."
+    elif reason == "lainnya" and not note:
+        errors["reason_note"] = "Tuliskan alasannya."
+    if confirm != sub.code:
+        errors["confirm_code"] = f"Ketik {sub.code} persis untuk konfirmasi."
+    if errors:
+        return _show(request, db, user, sub, errors, {k: str(v) for k, v in form.items() if k != "_token"}, 422)
+
+    n_sessions = db.scalar(select(func.count()).where(ScreeningSession.subject_id == sub.id)) or 0
+    n_recordings = db.scalar(select(func.count(SessionRecording.id)).join(ScreeningSession).where(
+        ScreeningSession.subject_id == sub.id)) or 0
+    n_labels = db.scalar(select(func.count()).where(SubjectLabel.subject_id == sub.id)) or 0
+    db.add(SubjectDeletion(subject_code=sub.code, n_sessions=n_sessions, n_recordings=n_recordings,
+                           n_labels=n_labels, reason=reason, reason_note=note, deleted_by=user.id))
+    # Hapus di tingkat database (ON DELETE CASCADE ke sesi, rekaman, sampel, hasil, label),
+    # tanpa memuat CSV mentah ke memori.
+    db.execute(delete(Subject).where(Subject.id == sub.id))
+    db.commit()
+    flash(request, "ok", f"Semua data {sub.code} dihapus ({n_sessions} sesi, {n_recordings} rekaman, "
+                         f"{n_labels} label). Catatan penghapusan disimpan.")
+    return RedirectResponse(url(request, "subjects_index"), 303)
 
 
 @router.get("/subjek/{code}", name="subject_show")

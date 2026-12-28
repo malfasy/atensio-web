@@ -4,19 +4,20 @@ from __future__ import annotations
 from fastapi import APIRouter, Depends, File, Request, UploadFile
 from fastapi.responses import JSONResponse
 from sqlalchemy import func, select
-from sqlalchemy.orm import Session
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session, selectinload
 
 from .. import protocol
 from ..config import config
 from ..db import get_db
 from ..gazecsv import CsvError
-from ..models import ScreeningSession, Subject, User, utcnow
+from ..models import ScreeningSession, SessionRecording, Subject, User, utcnow
 from ..protocol import AGE_MAX, AGE_MIN, age_group, age_group_label, evaluate_calibration, get_settings
 from ..security import current_user, verify_csrf
-from ..services import extract_session, ingest_recording
+from ..services import csv_sha256, extract_session, ingest_recording
 from ..templating import render, url
 from .common import (ValidationFailed, as_float, as_int, as_str, authorize_session, load_session,
-                     require)
+                     read_json, require, scope_subjects)
 
 router = APIRouter()
 AGE_MSG = f"Usia di luar rentang studi ({AGE_MIN}–{AGE_MAX} tahun)."
@@ -39,6 +40,8 @@ def screening_page(request: Request, user: User = Depends(current_user), db: Ses
             "sessionStore": url(request, "session_store"),
             "subjectSearch": url(request, "subject_search"),
             "history": url(request, "sessions_index"),
+            "login": url(request, "login", {"next": "/screening"}),
+            "csrf": url(request, "csrf_refresh"),
         },
     }
     return render(request, "screening/index.html", {"config": cfg}, user=user)
@@ -47,7 +50,8 @@ def screening_page(request: Request, user: User = Depends(current_user), db: Ses
 @router.get("/subjek/cari", name="subject_search")
 def subject_search(q: str = "", user: User = Depends(current_user), db: Session = Depends(get_db)):
     q = q.strip().upper()
-    stmt = select(Subject).order_by(Subject.id.desc()).limit(10)
+    stmt = scope_subjects(select(Subject).options(selectinload(Subject.sessions))
+                          .order_by(Subject.id.desc()).limit(10), user)
     if q:
         stmt = stmt.where(Subject.code.like(f"%{q}%"))
     data = []
@@ -84,7 +88,7 @@ def payload(request: Request, s: ScreeningSession) -> dict:
 
 @router.post("/screening/sesi", name="session_store", dependencies=[Depends(verify_csrf)])
 async def session_store(request: Request, user: User = Depends(current_user), db: Session = Depends(get_db)):
-    data = await request.json()
+    data = await read_json(request)
     errors: dict[str, str] = {}
     mode = data.get("subject_mode")
     if mode not in ("baru", "lama"):
@@ -96,7 +100,7 @@ async def session_store(request: Request, user: User = Depends(current_user), db
         if not code:
             errors["subject_code"] = "Kode subjek wajib diisi."
         else:
-            subject = db.scalar(select(Subject).where(Subject.code == code).with_for_update())
+            subject = db.scalar(scope_subjects(select(Subject).where(Subject.code == code), user).with_for_update())
             if subject is None:
                 errors["subject_code"] = "Kode subjek tidak ditemukan."
     elif mode == "baru" and sex not in Subject.SEXES:
@@ -129,7 +133,7 @@ async def session_update(uuid: str, request: Request, user: User = Depends(curre
     s = load_session(db, uuid)
     authorize_session(user, s)
     require(s.status == ScreeningSession.RUNNING, 409, "Sesi sudah tidak berjalan.")
-    data = await request.json()
+    data = await read_json(request)
     errors: dict[str, str] = {}
     age = as_int(data, "age_years", errors, "Usia", AGE_MIN, AGE_MAX, msg_range=AGE_MSG)
     if errors:
@@ -144,7 +148,7 @@ async def session_calibration(uuid: str, request: Request, user: User = Depends(
                               db: Session = Depends(get_db)):
     s = load_session(db, uuid)
     authorize_session(user, s)
-    data = await request.json()
+    data = await read_json(request)
     errors: dict[str, str] = {}
     as_int(data, "attempt", errors, "Nomor percobaan", 1)
     error_px = as_float(data, "error_px", errors, "Error", 0)
@@ -153,30 +157,46 @@ async def session_calibration(uuid: str, request: Request, user: User = Depends(
     valid = as_int(data, "valid_points", errors, "Titik sah", 0)
     total = as_int(data, "total_points", errors, "Jumlah titik", 0)
     dist = as_float(data, "distance_cm_est", errors, "Perkiraan jarak", 0, 500)
+    client_id = as_str(data, "client_attempt_id", 64)
     if valid is not None and total is not None and valid > total:
         errors["total_points"] = "Jumlah titik harus ≥ titik sah."
     if errors:
         raise ValidationFailed(errors)
 
     db.refresh(s, with_for_update=True)
+    # Kiriman ulang percobaan yang sama (balasan sebelumnya hilang di jaringan): jawab
+    # dengan keputusan yang sudah tercatat, tanpa menghabiskan jatah percobaan.
+    if client_id:
+        done = next((a for a in (s.calibration_attempts or []) if a.get("client_id") == client_id), None)
+        if done is not None:
+            return calibration_reply(s, done)
     require(s.status == ScreeningSession.RUNNING, 409, "Sesi sudah tidak berjalan.")
     require(s.attempts_used < s.calibration_max_attempts, 409, "Batas percobaan kalibrasi sudah habis.")
     attempt = s.attempts_used + 1   # nomor percobaan dari server, bukan dari klien
     d = evaluate_calibration(s.calibration_threshold_px, s.calibration_max_attempts, attempt, error_px, valid, total)
-    s.calibration_attempts = [*(s.calibration_attempts or []), {
+    rec = {
         "attempt": attempt, "error_px": error_px, "accuracy_px": acc, "precision_px": prec,
         "valid_points": valid, "total_points": total, "threshold_px": s.calibration_threshold_px,
         "pass": d["pass"], "simulated": bool(data.get("simulated")), "distance_cm_est": dist,
-        "at": utcnow().isoformat(),
-    }]
+        "client_id": client_id, "at": utcnow().isoformat(),
+    }
+    s.calibration_attempts = [*(s.calibration_attempts or []), rec]
+    # Error kalibrasi sesi = percobaan yang modelnya sedang dipakai (yang terakhir).
+    s.calibration_error_px = error_px if d["pass"] else None
     if d["pass"]:
-        s.calibration_error_px, s.distance_cm_est = error_px, dist
+        s.distance_cm_est = dist
     if d["stop"]:
         s.status = ScreeningSession.CALIBRATION_FAILED
         s.meta = {**(s.meta or {}), "alasan_dihentikan": f"kalibrasi gagal {attempt} kali"}
     db.commit()
-    return {**d, "attempt": attempt, "attempts_used": attempt, "max_attempts": s.calibration_max_attempts,
-            "threshold_px": s.calibration_threshold_px, "status": s.status}
+    return calibration_reply(s, rec)
+
+
+def calibration_reply(s: ScreeningSession, a: dict) -> dict:
+    d = evaluate_calibration(a["threshold_px"], s.calibration_max_attempts, a["attempt"], a.get("error_px"),
+                             a.get("valid_points") or 0, a.get("total_points") or 0)
+    return {**d, "attempt": a["attempt"], "attempts_used": s.attempts_used, "max_attempts": s.calibration_max_attempts,
+            "threshold_px": a["threshold_px"], "status": s.status}
 
 
 @router.post("/screening/sesi/{uuid}/batal", name="session_cancel", dependencies=[Depends(verify_csrf)])
@@ -185,8 +205,8 @@ async def session_cancel(uuid: str, request: Request, user: User = Depends(curre
     s = load_session(db, uuid)
     authorize_session(user, s)
     try:
-        data = await request.json()
-    except ValueError:
+        data = await read_json(request, optional=True)
+    except ValidationFailed:
         data = {}
     if s.status == ScreeningSession.RUNNING:
         s.status = ScreeningSession.CANCELLED
@@ -205,16 +225,29 @@ async def session_upload(uuid: str, request: Request, csv: UploadFile | None = F
     raw = await csv.read(config.max_upload_mb * 1024 * 1024 + 1)
     if len(raw) > config.max_upload_mb * 1024 * 1024:
         raise ValidationFailed({"csv": f"File CSV lebih dari {config.max_upload_mb} MB."})
-    require(not s.is_recorded, 409, "Sesi ini sudah punya rekaman.")
-    require(s.status == ScreeningSession.RUNNING, 409, f"Sesi sudah tidak berjalan ({s.status_label}).")
-    require(s.has_passed_calibration, 422, "Sesi belum punya kalibrasi yang lolos.")
     try:
         text = raw.decode("utf-8-sig")
-        ingest_recording(db, s, text, csv.filename or f"{s.uuid}.csv")
-    except (CsvError, UnicodeDecodeError) as e:
-        db.rollback()
-        return JSONResponse({"message": f"CSV ditolak: {e}"}, status_code=422)
-    extract_session(db, s)   # QC + biomarker langsung (biasanya < 1 detik)
-    return {"status": ScreeningSession.RECORDED,
+    except UnicodeDecodeError as e:
+        return JSONResponse({"message": f"CSV ditolak: bukan teks UTF-8 ({e.reason})."}, status_code=422)
+    done = {"status": ScreeningSession.RECORDED,
             "replay_url": url(request, "session_replay", {"alur": 1}, uuid=s.uuid),
             "result_url": url(request, "session_result", uuid=s.uuid)}
+    if s.is_recorded:
+        # Unggah ulang isi yang SAMA (mis. balasan pertama hilang, operator klik "coba
+        # lagi"): sudah tersimpan, jawab sukses. Isi berbeda: tolak, rekaman tidak ditimpa.
+        stored = db.scalar(select(SessionRecording.sha256).where(SessionRecording.screening_session_id == s.id))
+        same = stored is not None and stored == csv_sha256(text)
+        require(same, 409, "Sesi ini sudah punya rekaman lain; rekaman tidak ditimpa.")
+        return {**done, "duplicate": True}
+    require(s.status == ScreeningSession.RUNNING, 409, f"Sesi sudah tidak berjalan ({s.status_label}).")
+    require(s.calibration_ready, 422, "Kalibrasi terakhir sesi ini belum lolos / belum tercatat di server.")
+    try:
+        ingest_recording(db, s, text, csv.filename or f"{s.uuid}.csv")
+    except CsvError as e:
+        db.rollback()
+        return JSONResponse({"message": f"CSV ditolak: {e}"}, status_code=422)
+    except IntegrityError:   # dua unggahan bersamaan untuk sesi yang sama
+        db.rollback()
+        return JSONResponse({"message": "Rekaman sesi ini sedang/sudah disimpan. Muat ulang riwayat."}, status_code=409)
+    extract_session(db, s)   # QC + biomarker langsung (biasanya < 1 detik)
+    return done

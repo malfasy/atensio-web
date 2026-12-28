@@ -74,7 +74,13 @@ with sync_playwright() as p:
     pg.goto(BASE + "/screening")
     pg.click("text=Sudah pernah ikut"); pg.fill("#pcode", "ats-0001"); pg.fill("#page", "5"); pg.click("#submit1")
     pg.wait_for_selector("#subjectBadge:not([hidden])"); print("C:", pg.inner_text("#subjectBadge"))
-    pg.click("#back2"); pg.click("#cancel1"); pg.wait_for_url("**/sesi")
+    # Kembali ke formulir: identitas subjek terkunci (anak lain harus lewat Batal).
+    pg.click("#back2")
+    print("C terkunci:", pg.is_disabled("#psex"), pg.is_disabled("#pcode"), "|", pg.inner_text("#submit1"))
+    pg.click("#cancel1")
+    pg.wait_for_function("!document.getElementById('psex').disabled && document.getElementById('subjectBadge').hidden")
+    print("C batal: formulir kosong untuk anak berikutnya")
+    pg.goto(BASE + "/sesi")
 
     # B: peneliti menaikkan ketatnya ambang -> gagal 3x -> dihentikan
     pr = new_page(ctx); ctx.clear_cookies(); login(pr, "peneliti@atensio.test")

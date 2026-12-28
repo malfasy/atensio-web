@@ -1,8 +1,9 @@
 from __future__ import annotations
 
+import json
 from typing import Any
 
-from fastapi import HTTPException
+from fastapi import HTTPException, Request
 from sqlalchemy import select
 from sqlalchemy.orm import Session, selectinload
 
@@ -14,6 +15,52 @@ class ValidationFailed(Exception):
 
     def __init__(self, errors: dict[str, str]):
         self.errors = errors
+
+
+async def read_json(request: Request, optional: bool = False) -> dict:
+    """Isi JSON sebagai dict. Body rusak/bukan objek -> 422 (bukan 500)."""
+    raw = await request.body()
+    if not raw.strip():
+        if optional:
+            return {}
+        raise ValidationFailed({"body": "Data kosong."})
+    try:
+        data = json.loads(raw)
+    except ValueError:
+        raise ValidationFailed({"body": "Data harus berformat JSON."}) from None
+    if not isinstance(data, dict):
+        raise ValidationFailed({"body": "Data harus berupa objek JSON."})
+    return data
+
+
+# ---------------------------------------------------------------- cakupan akses
+# Peneliti: semua lokasi. Operator: sesi/subjek di lokasinya (site) sendiri; operator tanpa
+# site: hanya sesi yang ia jalankan / subjek yang ia daftarkan. Mengubah sesi tetap hanya
+# untuk operator yang menjalankannya (authorize_session).
+def scope_sessions(stmt, user: User):
+    if user.is_researcher:
+        return stmt
+    if user.site_id is not None:
+        return stmt.where(ScreeningSession.site_id == user.site_id)
+    return stmt.where(ScreeningSession.operator_id == user.id)
+
+
+def scope_subjects(stmt, user: User):
+    if user.is_researcher:
+        return stmt
+    if user.site_id is not None:
+        return stmt.where(Subject.site_id == user.site_id)
+    return stmt.where(Subject.created_by == user.id)
+
+
+def can_view_session(user: User, s: ScreeningSession) -> bool:
+    if user.is_researcher or s.operator_id == user.id:
+        return True
+    return user.site_id is not None and s.site_id == user.site_id
+
+
+def authorize_view(user: User, s: ScreeningSession) -> None:
+    require(can_view_session(user, s), 403, "Sesi ini dari lokasi lain.")
 
 
 def require(cond: bool, status: int, message: str) -> None:

@@ -207,6 +207,39 @@
     return iod > 0 ? { cx: (lx + rx) / 2, cy: (ly + ry) / 2, iod: iod } : null;
   }
 
+  // Pose kepala dari frame kamera TERAKHIR, langsung dari landmark FaceMesh. Dipakai di
+  // fase atur posisi: sebelum ada sampel kalibrasi, RidgeReg.predict() = null sehingga
+  // listener gaze menerima data null (tanpa eyeFeatures), padahal wajah sudah terdeteksi.
+  // Kotak mata dihitung PERSIS seperti TFFaceMesh.getEyePatches di webgazer 3.5.3
+  // (indeks landmark di bawah), jadi hasilnya identik dengan poseOf(data.eyeFeatures)
+  // dan sebanding dengan pose acuan kalibrasi.
+  var EYE_LANDMARKS = [
+    { top: [466, 388, 387, 386, 385, 384, 398], bottom: [263, 249, 390, 373, 374, 380, 381, 382, 362] },
+    { top: [246, 161, 160, 159, 158, 157, 173], bottom: [33, 7, 163, 144, 145, 153, 154, 155, 133] }
+  ];
+  var lastPositions = null;
+  function eyeBoxOf(pos, lm) {
+    var xs = lm.top.map(function (i) { return pos[i] && pos[i][0]; });
+    var ys = lm.top.map(function (i) { return pos[i] && pos[i][1]; });
+    var xe = lm.bottom.map(function (i) { return pos[i] && pos[i][0]; });
+    var ye = lm.bottom.map(function (i) { return pos[i] && pos[i][1]; });
+    if (xs.concat(ys, xe, ye).some(function (v) { return typeof v !== "number" || !isFinite(v); })) return null;
+    var x = Math.round(Math.min.apply(null, xs)), y = Math.round(Math.min.apply(null, ys));
+    var w = Math.round(Math.max.apply(null, xe)) - x, h = Math.round(Math.max.apply(null, ye)) - y;
+    return w > 0 && h > 0 ? { imagex: x, imagey: y, width: w, height: h } : null;
+  }
+  // null bila tidak ada wajah BARU sejak panggilan sebelumnya (FaceMesh hanya mengganti
+  // positionsArray saat wajah terdeteksi), jadi panggil sekali per frame (listener gaze).
+  function livePose() {
+    if (!hasWebGazer() || !started) return null;
+    var pos;
+    try { pos = global.webgazer.getTracker().getPositions(); } catch (e) { return null; }
+    if (!pos || pos === lastPositions) return null;
+    lastPositions = pos;
+    var a = eyeBoxOf(pos, EYE_LANDMARKS[0]), b = eyeBoxOf(pos, EYE_LANDMARKS[1]);
+    return a && b ? poseOf({ left: a, right: b }) : null;
+  }
+
   // Pose acuan = rata-rata pose seluruh sampel kalibrasi di model (pose yang dipelajari).
   function referencePose() {
     var data;
@@ -300,6 +333,7 @@
     showFaceOverlay: showFaceOverlay,
     showFaceFeedbackBox: showFaceFeedbackBox,
     poseOf: poseOf,
+    livePose: livePose,
     referencePose: referencePose,
     cameraInfo: cameraInfo,
     kalmanOn: kalmanOn,

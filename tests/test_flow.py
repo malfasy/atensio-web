@@ -99,8 +99,15 @@ def test_full_flow_pass_upload_extract_replay_result(operator, make_user):
     assert cur.qc_pass and cur.extractor_version == "0.1.1"
     assert cur.params["max_calibration_error_px"] == 180
     assert len(cur.fixations) > 0
-    with SessionLocal() as db:
-        assert db.scalar(select(func.count(GazeSample.id)).where(GazeSample.screening_session_id == s.id)) == 330
+    # gaze_samples default kosong (STORE_GAZE_SAMPLES mati); CSV mentah tetap sumber utama
+    # dan bisa disalin ke tabel belakangan.
+    def n_samples():
+        with SessionLocal() as db:
+            return db.scalar(select(func.count(GazeSample.id)).where(GazeSample.screening_session_id == s.id))
+    assert n_samples() == 0
+    from atensio_web.__main__ import main
+    assert main(["samples", "--all"]) == 0 and n_samples() == 330
+    assert main(["samples", "--all"]) == 0 and n_samples() == 330   # aman diulang
 
     # Replay operator: tanpa biomarker. Hasil: QC dengan nilai dan batas.
     html = operator.get(res["urls"]["replay_flow"]).text
@@ -120,13 +127,21 @@ def test_full_flow_pass_upload_extract_replay_result(operator, make_user):
 
     html = operator.get("/sesi").text
     assert "ATS-0001" in html and "Lolos" in html
-    assert upload(operator, res).status_code == 409
+    # Unggah ulang isi yang sama (balasan pertama hilang): sukses, tidak dobel.
+    r = upload(operator, res)
+    assert r.status_code == 200 and r.json()["duplicate"] is True
+    # Isi berbeda: ditolak, rekaman lama tidak ditimpa.
+    other = fixture_csv(res["subject"]["code"], res["session"]["uuid"], {"# catatan,": "# catatan,lain"})
+    r = upload(operator, res, other)
+    assert r.status_code == 409 and "tidak ditimpa" in r.json()["message"]
+    assert db_session(s.uuid).recording.sha256 == s.recording.sha256
 
 
 def test_upload_requires_passed_calibration_and_matching_csv(operator):
     res = new_session(operator)
-    assert upload(operator, res).status_code == 422
-    attempt(operator, res, 80)
+    r = upload(operator, res)
+    assert r.status_code == 422 and "Kalibrasi terakhir" in r.json()["message"]
+    attempt(operator, res, 92)
     code, uuid = res["subject"]["code"], res["session"]["uuid"]
     r = upload(operator, res, fixture_csv("ATS-0999", uuid))
     assert r.status_code == 422
@@ -142,7 +157,7 @@ def test_extraction_failure_keeps_recording_then_recompute(operator, monkeypatch
     real = services.compute
     monkeypatch.setattr(services, "compute", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("boom")))
     res = new_session(operator)
-    attempt(operator, res, 80)
+    attempt(operator, res, 92)
     assert upload(operator, res).status_code == 200
     s = db_session(res["session"]["uuid"])
     assert s.is_recorded and s.extraction_status == "gagal" and "boom" in s.extraction_error

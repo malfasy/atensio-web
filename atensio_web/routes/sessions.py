@@ -1,26 +1,36 @@
-"""Riwayat sesi, replay, hasil (QC), unduh CSV, hitung ulang, eksklusi."""
+"""Riwayat sesi, replay, hasil (QC), unduh CSV, hitung ulang, eksklusi, ekspor dataset."""
 from __future__ import annotations
 
 import json
 import math
+import os
 import re
+import tempfile
+from datetime import datetime
 from types import SimpleNamespace
 
 from fastapi import APIRouter, Depends, Request
-from fastapi.responses import RedirectResponse, Response
+from fastapi.responses import FileResponse, RedirectResponse, Response
 from sqlalchemy import exists, func, select
-from sqlalchemy.orm import Session, selectinload
+from sqlalchemy.orm import Session, defer, load_only, selectinload
+from starlette.background import BackgroundTask
 
 from ..db import get_db
+from ..export import write_export
 from ..models import BiomarkerResult, ScreeningSession, Subject, User
 from ..protocol import biomarker_rows
 from ..security import current_user, flash, researcher, verify_csrf
 from ..services import extract_session
-from ..templating import render, url
-from .common import load_session, require
+from ..templating import TZ, render, url
+from .common import authorize_view, load_session, require, scope_sessions
 
 router = APIRouter()
 PER_PAGE = 25
+# Daftar riwayat cukup memuat ringkasan hasil terbaru (bukan tabel fiksasi/metrik lengkap
+# semua versi ekstraksi), supaya halaman tetap ringan saat data sudah ratusan sesi.
+CURRENT_RESULT_SUMMARY = selectinload(ScreeningSession.results.and_(BiomarkerResult.is_current.is_(True))).options(
+    load_only(BiomarkerResult.id, BiomarkerResult.screening_session_id, BiomarkerResult.qc_pass,
+              BiomarkerResult.qc_reasons, BiomarkerResult.is_current))
 
 
 def paginate(db: Session, stmt, page: int, per_page: int):
@@ -34,10 +44,10 @@ def paginate(db: Session, stmt, page: int, per_page: int):
 @router.get("/sesi", name="sessions_index")
 def sessions_index(request: Request, q: str = "", status: str = "", qc: str = "", page: int = 1,
                    user: User = Depends(current_user), db: Session = Depends(get_db)):
-    stmt = (select(ScreeningSession).options(selectinload(ScreeningSession.subject),
-                                             selectinload(ScreeningSession.operator),
-                                             selectinload(ScreeningSession.results))
-            .order_by(ScreeningSession.id.desc()))
+    stmt = scope_sessions(select(ScreeningSession).options(
+        selectinload(ScreeningSession.subject), selectinload(ScreeningSession.operator), CURRENT_RESULT_SUMMARY,
+        defer(ScreeningSession.meta),   # header CSV lengkap tidak dipakai di daftar
+    ).order_by(ScreeningSession.id.desc()), user)
     if q.strip():
         stmt = stmt.join(Subject).where(Subject.code.like(f"%{q.strip().upper()}%"))
     if status in ScreeningSession.STATUS_LABELS:
@@ -51,10 +61,29 @@ def sessions_index(request: Request, q: str = "", status: str = "", qc: str = ""
                   {"pg": pg, "filters": {"q": q, "status": status, "qc": qc}}, user=user)
 
 
+@router.get("/ekspor/dataset.zip", name="dataset_export")
+def dataset_export(rekaman: int = 1, user: User = Depends(researcher), db: Session = Depends(get_db)):
+    """ZIP untuk analisis/training dan cadangan: tabel sesi + biomarker + label, percobaan
+    kalibrasi, label per penilai, catatan penghapusan, dan (opsional) semua CSV mentah.
+    Ditulis ke file sementara (bukan memori) lalu dihapus setelah terkirim."""
+    fd, path = tempfile.mkstemp(prefix="atensio_ekspor_", suffix=".zip")
+    os.close(fd)
+    try:
+        write_export(db, path, include_raw=bool(rekaman))
+    except Exception:
+        os.unlink(path)
+        raise
+    name = f"atensio_dataset_{datetime.now(TZ):%Y%m%d_%H%M}{'' if rekaman else '_tanpa-rekaman'}.zip"
+    return FileResponse(path, media_type="application/zip", filename=name,
+                        headers={"Cache-Control": "private, no-store"},
+                        background=BackgroundTask(os.unlink, path))
+
+
 @router.get("/sesi/{uuid}/replay", name="session_replay")
 def session_replay(uuid: str, request: Request, alur: int = 0, user: User = Depends(current_user),
                    db: Session = Depends(get_db)):
     s = load_session(db, uuid)
+    authorize_view(user, s)
     require(s.is_recorded, 404, "Sesi ini belum punya rekaman.")
     result = s.current_result if user.is_researcher else None
     replay_cfg = {"csvUrl": url(request, "session_csv", uuid=s.uuid), "label": f"sesi ke-{s.session_no}",
@@ -70,6 +99,7 @@ def session_replay(uuid: str, request: Request, alur: int = 0, user: User = Depe
 @router.get("/sesi/{uuid}/hasil", name="session_result")
 def session_result(uuid: str, request: Request, user: User = Depends(current_user), db: Session = Depends(get_db)):
     s = load_session(db, uuid)
+    authorize_view(user, s)
     return render(request, "sessions/result.html",
                   {"s": s, "result": s.current_result, "researcher": user.is_researcher}, user=user)
 
@@ -77,6 +107,7 @@ def session_result(uuid: str, request: Request, user: User = Depends(current_use
 @router.get("/sesi/{uuid}/status", name="session_status")
 def session_status(uuid: str, user: User = Depends(current_user), db: Session = Depends(get_db)):
     s = load_session(db, uuid)
+    authorize_view(user, s)
     r = s.current_result
     return {"extraction_status": s.extraction_status, "qc_pass": r.qc_pass if r else None}
 
@@ -84,6 +115,7 @@ def session_status(uuid: str, user: User = Depends(current_user), db: Session = 
 @router.get("/sesi/{uuid}/rekaman.csv", name="session_csv")
 def session_csv(uuid: str, download: int = 0, user: User = Depends(current_user), db: Session = Depends(get_db)):
     s = load_session(db, uuid)
+    authorize_view(user, s)
     rec = s.recording
     require(rec is not None, 404, "Rekaman tidak ditemukan.")
     name = re.sub(r"[^A-Za-z0-9._-]", "_", rec.filename) or "rekaman.csv"
@@ -101,7 +133,10 @@ def session_extract(uuid: str, request: Request, user: User = Depends(researcher
         flash(request, "ok", f"Biomarker dihitung ulang (ekstraktor {res.extractor_version}).")
     else:
         flash(request, "error", f"Ekstraksi gagal: {s.extraction_error}")
-    return RedirectResponse(request.headers.get("referer") or url(request, "session_result", uuid=uuid), 303)
+    back = request.headers.get("referer") or ""
+    if not back.startswith(str(request.base_url)):   # hanya kembali ke halaman situs ini
+        back = url(request, "session_result", uuid=uuid)
+    return RedirectResponse(back, 303)
 
 
 @router.post("/sesi/{uuid}/eksklusi", name="session_exclusion", dependencies=[Depends(verify_csrf)])

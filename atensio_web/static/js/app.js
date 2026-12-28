@@ -67,18 +67,40 @@
   }
 
   // ---------- Server (FastAPI) ----------
-  function api(method, url, body) {
+  var LOGIN_MSG = "Login berakhir. Buka tab baru, login lagi, lalu kembali ke tab ini dan tekan Coba lagi " +
+    "(jangan muat ulang tab ini supaya data tidak hilang)";
+  function netError() {
+    // fetch() hanya gagal begini bila server tidak terjangkau (internet putus, server mati).
+    var err = new Error("Tidak bisa terhubung ke server (cek koneksi internet)");
+    err.status = 0;
+    return err;
+  }
+  // Token CSRF baru dari sesi login saat ini (mis. setelah login ulang di tab lain).
+  function refreshCsrf() {
+    return fetch(URLS.csrf || "/csrf", { headers: { "Accept": "application/json" }, credentials: "same-origin" })
+      .catch(function () { throw netError(); })
+      .then(function (res) {
+        if (res.status === 401) { var e = new Error(LOGIN_MSG); e.status = 401; throw e; }
+        if (!res.ok) { var e2 = new Error("Server menjawab " + res.status); e2.status = res.status; throw e2; }
+        return res.json().then(function (j) { CFG.csrf = j.csrf; });
+      });
+  }
+  function api(method, url, body, retried) {
     var headers = { "X-CSRF-TOKEN": CFG.csrf, "Accept": "application/json" };
     var opts = { method: method, headers: headers, credentials: "same-origin" };
     if (body instanceof FormData) opts.body = body;
     else if (body !== undefined) { headers["Content-Type"] = "application/json"; opts.body = JSON.stringify(body); }
-    return fetch(url, opts).then(function (res) {
+    return fetch(url, opts).catch(function () { throw netError(); }).then(function (res) {
+      // Token CSRF basi (login ulang / sesi berganti): ambil token baru, kirim ulang sekali.
+      if ((res.status === 419 || res.status === 401) && !retried) {
+        return refreshCsrf().then(function () { return api(method, url, body, true); });
+      }
       return res.text().then(function (txt) {
         var json = null;
         try { json = txt ? JSON.parse(txt) : null; } catch (e) {}
         if (!res.ok) {
           var msg = json && (json.message || (json.errors && Object.values(json.errors)[0][0]));
-          if (res.status === 419) msg = "Sesi login kedaluwarsa. Muat ulang halaman lalu login lagi.";
+          if (res.status === 419 || res.status === 401) msg = LOGIN_MSG;
           var err = new Error(msg || ("Server menjawab " + res.status));
           err.status = res.status; err.body = json;
           throw err;
@@ -86,6 +108,13 @@
         return json;
       });
     });
+  }
+  // Gagal karena jaringan/server/login (boleh dicoba lagi dengan data yang sama), bukan
+  // karena server menolak isinya (409/422 = keputusan final).
+  function isRetryable(err) { return !err.status || err.status >= 500 || err.status === 401 || err.status === 419; }
+  function randomId() {
+    if (window.crypto && crypto.randomUUID) return crypto.randomUUID();
+    return Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 12);
   }
   function sessionUrl(key) { return session && session.urls ? session.urls[key] : null; }
 
@@ -231,6 +260,11 @@
     etSession.interruptions = 0;
     session = null;
     server = { attemptsUsed: 0, uploaded: false, uploading: false, stopped: false };
+    pendingCal = null;
+    $("calRetrySave").hidden = true;
+    $("calResult").hidden = true;
+    $("next2").disabled = true;
+    lockSubjectFields(false);
     gazeData = [];
     calState = { done: 0, attempt: 1, running: false, phase: "idle", cancelValidation: null };
     valCorrection = { x: 0, y: 0, source: "tidak ada" };
@@ -325,9 +359,13 @@
       urls: res.urls
     };
     server.attemptsUsed = res.calibration.attempts_used;
-    // Kembali ke formulir setelah kalibrasi selesai (mis. koreksi catatan): hasil
-    // validasi yang masih dipakai tetap ikut sesi ini.
-    if (prev && prev.uuid === session.uuid && calState.phase === "done") session.validation = prev.validation;
+    // Kembali ke formulir setelah kalibrasi (mis. koreksi catatan): sesi yang SAMA, jadi
+    // riwayat percobaan (header CSV kalibrasi_riwayat) dan validasi yang masih dipakai ikut.
+    if (prev && prev.uuid === session.uuid) {
+      session.calHistory = prev.calHistory;
+      session.isNewSubject = prev.isNewSubject;
+      if (calState.phase === "done") session.validation = prev.validation;
+    }
     $("subjectBadge").hidden = false;
     $("subjectBadge").textContent = session.pid + " · sesi ke-" + session.sessionNo + " · " + session.ageGroupLabel;
     $("calAttemptMax").textContent = CFG.calibrationMaxAttempts;
@@ -339,18 +377,18 @@
     var data = payloadFromForm();
     var btn = $("submit1");
     btn.disabled = true;
-    // Sesi yang sama (formulir dibuka lagi): ubah usia/catatan saja. Subjek berbeda:
-    // sesi lama dibatalkan dan sesi baru dibuat.
-    var sameSubject = prev && (data.subject_mode === "lama" ? data.subject_code === prev.pid : prev.isNewSubject);
-    var req = prev && sameSubject && !server.uploaded
+    // Sesi sudah ada (formulir dibuka lagi lewat "Kembali"): identitas subjek terkunci,
+    // jadi hanya usia/catatan sesi INI yang diubah; kalibrasinya tetap milik anak ini.
+    // Anak lain harus lewat "Batal" (sesi dibatalkan, kalibrasi & model direset), supaya
+    // anak B tidak pernah dites dengan kode subjek dan kalibrasi anak A.
+    var req = prev && !server.uploaded
       ? api("PATCH", prev.urls.update, { age_years: data.age_years, note: data.note })
-      : (prev && !server.uploaded ? api("POST", prev.urls.cancel, { reason: "data subjek diubah" }).catch(function () {}) : Promise.resolve())
-          .then(function () { return api("POST", URLS.sessionStore, data); });
+      : api("POST", URLS.sessionStore, data);
     req.then(function (res) {
-      var isNew = data.subject_mode === "baru";
+      var isNew = !prev && data.subject_mode === "baru";
       adoptServerSession(res, prev);
-      session.isNewSubject = isNew;
-      if (isNew && !(prev && sameSubject)) toast("Subjek baru: " + session.pid);
+      if (isNew) toast("Subjek baru: " + session.pid);
+      lockSubjectFields(true);
       setStep(2);
     }).catch(function (err) {
       toast(err.message || "Gagal menyimpan data subjek");
@@ -359,15 +397,30 @@
     }).then(function () { btn.disabled = false; });
   });
   $("patientForm").addEventListener("input", function () { $("formError").hidden = true; });
+  // Sesi sudah dibuat di server: identitas subjek (baru/lama, kode, jenis kelamin) dikunci.
+  function lockSubjectFields(locked) {
+    qsa('input[name="subject_mode"]').forEach(function (r) { r.disabled = locked; });
+    $("pcode").disabled = locked;
+    $("psex").disabled = locked;
+    $("subjectLockNote").hidden = !locked;
+    $("subjectLockNote").textContent = locked && session
+      ? "Sesi " + session.pid + " (sesi ke-" + session.sessionNo + ") sedang berjalan: hanya usia dan catatan yang bisa " +
+        "diubah. Untuk anak lain, klik Batal (sesi ini dibatalkan dan tercatat), lalu isi data anak berikutnya."
+      : "";
+    $("submit1").textContent = locked ? "Simpan & kembali ke kalibrasi →" : "Lanjut ke kalibrasi →";
+  }
   function cancelServerSession(reason) {
     if (!session || server.uploaded || !sessionUrl("cancel")) return Promise.resolve();
     return api("POST", sessionUrl("cancel"), { reason: reason }).catch(function () {});
   }
   $("cancel1").addEventListener("click", function () {
     if (gazer && gazer.isStarted()) { gazer.offGaze(); gazer.pause(); }
+    var hadSession = !!session;
     cancelServerSession("dibatalkan operator di tahap 1").then(function () {
       startNewScreening();
-      showPage("history");
+      // Ada sesi yang dibatalkan: tetap di formulir kosong untuk anak berikutnya.
+      if (hadSession) toast("Sesi dibatalkan. Isi data anak berikutnya.");
+      else showPage("history");
     });
   });
   $("back2").addEventListener("click", function () {
@@ -763,19 +816,11 @@
     return d.length ? Math.round(d.reduce(function (a, b) { return a + b; }, 0) / d.length) : null;
   }
 
-  // Lolos = semua titik sah DAN error <= PASS_THRESHOLD. Keputusan akhir dari server
-  // (CalibrationPolicy): lolos / ulang (percobaan 1..maks-1) / dihentikan (percobaan ke-maks).
-  function localDecision(v) {
-    var complete = v.total > 0 && v.valid === v.total;
-    var pass = complete && v.error != null && v.error <= PASS_THRESHOLD;
-    var last = server.attemptsUsed + 1 >= MAX_ATTEMPTS;
-    var reason = pass ? null : v.error == null ? "Validasi tidak menangkap prediksi gaze."
-      : !complete ? (v.total - v.valid) + " dari " + v.total + " titik validasi kurang data (wajah/mata tidak terbaca)."
-      : "Error " + v.error + " px di atas batas " + PASS_THRESHOLD + " px.";
-    return { pass: pass, outcome: pass ? "lolos" : last ? "dihentikan" : "ulang", can_retry: !pass && !last, stop: !pass && last,
-             reason: reason, attempt: server.attemptsUsed + 1, attempts_used: server.attemptsUsed + 1,
-             threshold_px: PASS_THRESHOLD, max_attempts: MAX_ATTEMPTS };
-  }
+  // Lolos = semua titik sah DAN error <= PASS_THRESHOLD. Keputusan SELALU dari server
+  // (protocol.evaluate_calibration): lolos / ulang (percobaan 1..maks-1) / dihentikan
+  // (percobaan ke-maks). Tidak ada keputusan lokal: tanpa catatan kalibrasi di server,
+  // rekaman sesi akan ditolak saat diunggah, jadi anak tidak boleh lanjut ke stimulus.
+  var pendingCal = null;   // percobaan yang belum terkonfirmasi tersimpan di server
 
   function finishValidation(results) {
     calState.phase = "done";
@@ -810,25 +855,57 @@
     $("recal").hidden = true;
     $("calStatus").textContent = "Menyimpan hasil percobaan kalibrasi ke server…";
 
-    var body = {
-      attempt: server.attemptsUsed + 1,
-      error_px: v.error, accuracy_px: v.accuracy, precision_px: v.precision,
-      valid_points: v.valid, total_points: v.total,
-      simulated: !(gazer && gazer.isReal()),
-      distance_cm_est: distanceFromIod(headRef && headRef.iod)
+    pendingCal = {
+      v: v,
+      body: {
+        attempt: server.attemptsUsed + 1,
+        // id unik percobaan: kiriman ulang tidak dihitung sebagai percobaan baru di server
+        client_attempt_id: randomId(),
+        error_px: v.error, accuracy_px: v.accuracy, precision_px: v.precision,
+        valid_points: v.valid, total_points: v.total,
+        simulated: !(gazer && gazer.isReal()),
+        distance_cm_est: distanceFromIod(headRef && headRef.iod)
+      }
     };
-    api("POST", sessionUrl("calibration"), body).then(function (res) {
-      showCalibrationDecision(v, res);
-    }).catch(function (err) {
-      // Server tidak terjangkau: putuskan lokal dengan aturan yang sama; percobaan
-      // tetap tercatat di header CSV (kalibrasi_riwayat).
-      toast("Hasil kalibrasi belum tersimpan di server: " + err.message);
-      showCalibrationDecision(v, localDecision(v), true);
-    });
+    sendCalibrationAttempt();
   }
 
+  function sendCalibrationAttempt() {
+    if (!pendingCal || !session) return;
+    var p = pendingCal;
+    $("calRetrySave").hidden = true;
+    $("calStatus").textContent = "Menyimpan hasil percobaan kalibrasi ke server…";
+    api("POST", sessionUrl("calibration"), p.body).then(function (res) {
+      if (pendingCal !== p) return;   // sudah diganti percobaan lain
+      pendingCal = null;
+      showCalibrationDecision(p.v, res);
+    }).catch(function (err) {
+      if (pendingCal !== p) return;
+      var box = $("calResult");
+      box.hidden = false;
+      if (isRetryable(err)) {
+        // Jangan lanjut tanpa catatan server. Data percobaan tetap di halaman; kirim ulang.
+        box.className = "cal-result cal-result--ulang";
+        box.innerHTML = "<strong>Hasil kalibrasi belum tersimpan</strong>: " + escapeHtml(err.message) +
+          ". Anak boleh istirahat sebentar (tetap di posisi). Tekan <em>Coba simpan lagi</em>; hasil percobaan ini tidak hilang.";
+        $("calStatus").textContent = "Menunggu koneksi ke server…";
+        $("calRetrySave").hidden = false;
+        toast("Hasil kalibrasi belum tersimpan: " + err.message);
+      } else {
+        // Ditolak server (mis. sesi sudah dihentikan/dibatalkan, jatah percobaan habis).
+        pendingCal = null;
+        box.className = "cal-result cal-result--dihentikan";
+        box.innerHTML = "<strong>Percobaan ditolak server</strong>: " + escapeHtml(err.message);
+        $("calStatus").textContent = "Sesi tidak bisa dilanjutkan. Mulai sesi baru dari tahap 1.";
+        server.stopped = true;
+        stopSessionAfterCalibration({ attempt: server.attemptsUsed, threshold_px: PASS_THRESHOLD }, err.message);
+      }
+    });
+  }
+  $("calRetrySave").addEventListener("click", sendCalibrationAttempt);
+
   // Notifikasi kalibrasi: angka + batas, dan apa yang boleh dilakukan berikutnya.
-  function showCalibrationDecision(v, d, offline) {
+  function showCalibrationDecision(v, d) {
     server.attemptsUsed = d.attempts_used;
     (session.calHistory = session.calHistory || []).push({ attempt: d.attempt, error: v.error, valid: v.valid, total: v.total, pass: d.pass });
     $("calAttempt").textContent = d.attempt;
@@ -856,15 +933,16 @@
       box.innerHTML = "<strong>Sesi dihentikan</strong>: kalibrasi gagal " + d.attempt + " kali. " + escapeHtml(stats) + ". " + escapeHtml(d.reason || "");
       $("calStatus").textContent = "Kalibrasi gagal " + d.attempt + " kali. Sesi dihentikan dan dicatat.";
       server.stopped = true;
-      stopSessionAfterCalibration(d, offline);
+      stopSessionAfterCalibration(d);
     }
   }
 
-  function stopSessionAfterCalibration(d, offline) {
+  function stopSessionAfterCalibration(d, rejected) {
     abortCalibration();
     if (gazer && gazer.isStarted()) { gazer.offGaze(); gazer.pause(); }
-    showBlocker("Kalibrasi gagal " + d.attempt + " kali (batas error ≤ " + d.threshold_px + " px). Sesi dihentikan " +
-      (offline ? "(belum tercatat di server karena koneksi terputus)." : "dan tercatat di riwayat.") +
+    showBlocker((rejected
+      ? "Server menolak percobaan kalibrasi: " + rejected + "."
+      : "Kalibrasi gagal " + d.attempt + " kali (batas error ≤ " + d.threshold_px + " px). Sesi dihentikan dan tercatat di riwayat.") +
       " Bila memungkinkan, coba lagi di lain waktu sebagai sesi baru untuk subjek yang sama (" + session.pid + ").",
       "Sesi dihentikan");
     $("etRestore").hidden = true;
@@ -887,6 +965,14 @@
   }
 
   function startCalibrationFlow() {
+    // Setiap percobaan wajib tercatat di server (jatah percobaan & bahan justifikasi
+    // ambang), jadi percobaan baru menunggu percobaan sebelumnya tersimpan.
+    if (pendingCal) {
+      $("etBlocker").hidden = true;
+      $("calRetrySave").hidden = false;
+      toast("Simpan dulu hasil percobaan kalibrasi sebelumnya (Coba simpan lagi).");
+      return;
+    }
     // Kalibrasi HANYA di sesi layar penuh (geometrinya = geometri tes), termasuk
     // "Ulangi kalibrasi" setelah pemeriksa sempat kembali ke formulir.
     if (!etSession.active) enterSession();
@@ -1771,9 +1857,10 @@
   function startDistanceReadout() {
     stopDistanceReadout();
     if (!(gazer && gazer.isReal())) return;
+    // Listener dipanggil tiap frame. Saat atur posisi model masih kosong, jadi data = null
+    // (prediksi belum ada); pose diambil dari landmark wajah frame terakhir (livePose).
     gazer.onGaze(function (data) {
-      if (!data || !data.eyeFeatures) return;
-      var p = gazer.poseOf(data.eyeFeatures);
+      var p = data && data.eyeFeatures ? gazer.poseOf(data.eyeFeatures) : gazer.livePose();
       if (p) { distState.last = distanceFromIod(p.iod); distState.lastAt = performance.now(); }
     });
     distState.timer = setInterval(function () {

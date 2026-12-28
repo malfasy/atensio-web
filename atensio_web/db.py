@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Iterator
 
-from sqlalchemy import create_engine, event
+from sqlalchemy import create_engine, event, text
 from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
 
 from .config import config
@@ -30,6 +30,23 @@ def make_engine(url: str):
             cur.execute("PRAGMA foreign_keys=ON")
             cur.close()
     return engine
+
+
+def enable_rls(conn) -> list[str]:
+    """PostgreSQL: aktifkan Row Level Security di semua tabel skema aktif yang belum.
+
+    Tanpa policy, RLS menolak semua akses peran non-pemilik (mis. anon/authenticated di
+    Data API Supabase), sedangkan aplikasi terhubung sebagai pemilik tabel sehingga tetap
+    bisa membaca/menulis. Idempoten; dipanggil migrasi 0002 dan `init-db` (tabel baru)."""
+    if conn.dialect.name != "postgresql":
+        return []
+    rows = conn.execute(text(
+        "SELECT c.relname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace "
+        "WHERE n.nspname = current_schema() AND c.relkind IN ('r', 'p') AND NOT c.relrowsecurity "
+        "AND pg_get_userbyid(c.relowner) = current_user")).scalars().all()
+    for name in rows:
+        conn.execute(text(f'ALTER TABLE "{name}" ENABLE ROW LEVEL SECURITY'))
+    return list(rows)
 
 
 engine = make_engine(config.database_url)

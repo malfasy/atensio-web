@@ -157,3 +157,11 @@ body.et-session .cal-result:not([hidden]) ~ .status-line { display: none; }
 body.et-session .hud-text { max-height: var(--hud-h); overflow: hidden; }
 .et-blocker { background: rgba(255, 248, 234, .88); backdrop-filter: blur(2px); }
 .et-blocker__box { border: 1px solid var(--border); }
+
+/* Hapus data subjek & ekspor dataset (peneliti) */
+.btn--danger { background: var(--crit); color: #fff; border-color: transparent; }
+.btn--danger:hover { filter: brightness(.94); }
+.btn--danger[data-armed="1"] { background: #b94a4a; }
+.danger-card { border-color: color-mix(in srgb, var(--crit) 45%, var(--border)); }
+.export-card .tool-row { display: flex; gap: 8px; flex-wrap: wrap; }
+.export-card .card-sub { margin-bottom: 0; }
