@@ -1,7 +1,7 @@
 """Alur screening 4 tahap: halaman + endpoint JSON yang dipanggil static/js/app.js."""
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, File, Request, UploadFile
+from fastapi import APIRouter, Depends, File, Form, Request, UploadFile
 from fastapi.responses import JSONResponse
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
@@ -17,6 +17,7 @@ from ..security import current_user, verify_csrf
 from ..services import csv_sha256, extract_session, ingest_recording
 from ..stimulus import main_video_for, stimulus_config
 from ..templating import render, url
+from ..video import VideoConflict, VideoError, remove_files, store_video
 from .common import (ValidationFailed, as_float, as_int, as_str, authorize_session, load_session,
                      read_json, require, scope_subjects)
 
@@ -38,6 +39,8 @@ def screening_page(request: Request, user: User = Depends(current_user), db: Ses
         "ageGroups": protocol.AGE_GROUPS,
         "ageMin": AGE_MIN, "ageMax": AGE_MAX,
         "stimulus": stimulus_config(),
+        # Rekaman webcam selama tes (hanya bila orang tua setuju, dicentang per sesi).
+        "video": {"kbps": 700, "maxMb": config.max_video_mb},
         "urls": {
             "sessionStore": url(request, "session_store"),
             "subjectSearch": url(request, "subject_search"),
@@ -75,6 +78,8 @@ def payload(request: Request, s: ScreeningSession) -> dict:
             "status": s.status,
             "social_side": s.social_side,
             "main_video": main_video_for(s.social_side),
+            "video_consent": bool(s.video_consent),
+            "has_video": s.video is not None,
         },
         "subject": {"code": s.subject.code, "sex": s.subject.sex, "sex_label": s.subject.sex_label},
         "calibration": {"threshold_px": s.calibration_threshold_px, "max_attempts": s.calibration_max_attempts,
@@ -84,6 +89,7 @@ def payload(request: Request, s: ScreeningSession) -> dict:
             "calibration": url(request, "session_calibration", uuid=u),
             "cancel": url(request, "session_cancel", uuid=u),
             "upload": url(request, "session_upload", uuid=u),
+            "video": url(request, "session_video_upload", uuid=u),
             "replay_flow": url(request, "session_replay", {"alur": 1}, uuid=u),
             "result": url(request, "session_result", uuid=u),
         },
@@ -126,7 +132,8 @@ async def session_store(request: Request, user: User = Depends(current_user), db
                          age_years=age, age_group=age_group(age), note=note, status=ScreeningSession.RUNNING,
                          started_at=utcnow(), calibration_threshold_px=int(st["calibration_threshold_px"]),
                          calibration_max_attempts=int(st["calibration_max_attempts"]), calibration_attempts=[],
-                         social_side=protocol.assign_social_side(db))
+                         social_side=protocol.assign_social_side(db),
+                         video_consent=data.get("video_consent") is True)
     db.add(s)
     db.commit()
     return JSONResponse(payload(request, load_session(db, s.uuid)), status_code=201)
@@ -144,6 +151,8 @@ async def session_update(uuid: str, request: Request, user: User = Depends(curre
     if errors:
         raise ValidationFailed(errors)
     s.age_years, s.age_group, s.note = age, age_group(age), as_str(data, "note", 2000)
+    if "video_consent" in data:
+        s.video_consent = data.get("video_consent") is True
     db.commit()
     return payload(request, s)
 
@@ -256,3 +265,35 @@ async def session_upload(uuid: str, request: Request, csv: UploadFile | None = F
         return JSONResponse({"message": "Rekaman sesi ini sedang/sudah disimpan. Muat ulang riwayat."}, status_code=409)
     extract_session(db, s)   # QC + biomarker langsung (biasanya < 1 detik)
     return done
+
+
+@router.post("/screening/sesi/{uuid}/video", name="session_video_upload", dependencies=[Depends(verify_csrf)])
+async def session_video_upload(uuid: str, request: Request, video: UploadFile | None = File(None),
+                               start_offset_ms: float | None = Form(None), duration_s: float | None = Form(None),
+                               user: User = Depends(current_user), db: Session = Depends(get_db)):
+    """Video webcam selama tes, diunggah SETELAH CSV. Hanya untuk sesi yang dicentang
+    "orang tua setuju direkam". Gagal di sini tidak memengaruhi data gaze."""
+    s = load_session(db, uuid)
+    authorize_session(user, s)
+    require(s.video_consent, 403, "Sesi ini tidak punya persetujuan rekam video; video tidak disimpan.")
+    require(s.status in (ScreeningSession.RUNNING, ScreeningSession.RECORDED), 409,
+            f"Sesi sudah tidak berjalan ({s.status_label}).")
+    if video is None:
+        raise ValidationFailed({"video": "File video wajib diunggah."})
+    off = start_offset_ms if start_offset_ms is not None and 0 <= start_offset_ms < 3_600_000 else None
+    dur = duration_s if duration_s is not None and 0 < duration_s < 3600 else None
+    try:
+        v, duplicate = await store_video(s, video, off, dur)
+    except VideoConflict as e:
+        return JSONResponse({"message": str(e)}, status_code=409)
+    except VideoError as e:
+        return JSONResponse({"message": f"Video ditolak: {e}"}, status_code=422)
+    if not duplicate:
+        db.add(v)
+        try:
+            db.commit()
+        except IntegrityError:   # dua unggahan bersamaan
+            db.rollback()
+            remove_files([v.filename])
+            return JSONResponse({"message": "Video sesi ini sedang/sudah disimpan."}, status_code=409)
+    return {"status": "tersimpan", "duplicate": duplicate, "bytes": v.bytes}

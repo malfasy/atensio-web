@@ -53,6 +53,10 @@
             <div class="field__hint" id="ageGroupHint">Kelompok usia ditentukan otomatis.</div>
           </div>
           <div class="field field--full">
+            <label class="consent-check"><input type="checkbox" id="pvideo"> Orang tua/wali setuju anak <strong>direkam video</strong> selama tes</label>
+            <div class="field__hint">Centang hanya bila tertulis di informed consent. Tanpa centang, webcam tidak direkam (eye tracking tetap jalan).</div>
+          </div>
+          <div class="field field--full">
             <label for="pnote">Catatan sesi</label>
             <textarea id="pnote" placeholder="Kondisi anak, pencahayaan ruangan, catatan pemeriksa…"></textarea>
           </div>
@@ -167,6 +171,7 @@
       <div class="form-actions">
         <button type="button" class="btn btn--ghost" id="exportCsv">⤓ Unduh CSV cadangan</button>
         <button type="button" class="btn btn--primary" id="saveResult" hidden>↻ Coba simpan lagi</button>
+        <button type="button" class="btn btn--ghost" id="skipVideo" hidden>Lanjut tanpa video →</button>
       </div>
     </div>
     <div class="restart-row">

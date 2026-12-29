@@ -340,7 +340,8 @@
       subject_code: $("pcode").value.trim().toUpperCase(),
       sex: $("psex").value,
       age_years: parseInt($("page").value, 10),
-      note: $("pnote").value.trim()
+      note: $("pnote").value.trim(),
+      video_consent: $("pvideo").checked
     };
   }
   function adoptServerSession(res, prev) {
@@ -358,7 +359,8 @@
       ts: Date.parse(res.session.started_at) || Date.now(),
       urls: res.urls,
       socialSide: res.session.social_side === "kanan" ? "kanan" : "kiri",
-      mainVideo: res.session.main_video || null
+      mainVideo: res.session.main_video || null,
+      videoConsent: !!res.session.video_consent
     };
     setupStimulus();
     server.attemptsUsed = res.calibration.attempts_used;
@@ -371,7 +373,7 @@
     }
     $("subjectBadge").hidden = false;
     $("subjectBadge").textContent = session.pid + " · sesi ke-" + session.sessionNo + " · " + session.ageGroupLabel +
-      " · sosial " + session.socialSide;
+      " · sosial " + session.socialSide + (session.videoConsent ? " · 🎥 direkam" : "");
     $("calAttemptMax").textContent = CFG.calibrationMaxAttempts;
   }
 
@@ -386,7 +388,7 @@
     // Anak lain harus lewat "Batal" (sesi dibatalkan, kalibrasi & model direset), supaya
     // anak B tidak pernah dites dengan kode subjek dan kalibrasi anak A.
     var req = prev && !server.uploaded
-      ? api("PATCH", prev.urls.update, { age_years: data.age_years, note: data.note })
+      ? api("PATCH", prev.urls.update, { age_years: data.age_years, note: data.note, video_consent: data.video_consent })
       : api("POST", URLS.sessionStore, data);
     req.then(function (res) {
       var isNew = !prev && data.subject_mode === "baru";
@@ -1158,6 +1160,7 @@
   }
 
   function resetTestUI() {
+    discardVideo();
     if (testState.cancelPost) { testState.cancelPost(); testState.cancelPost = null; }
     if (fixState) { clearTimeout(fixState.timer); fixState = null; }
     testState.running = false;
@@ -1295,6 +1298,101 @@
     return +((t - start) / 1000).toFixed(3);
   }
 
+  // ======================================================================
+  // Rekaman video webcam (hanya bila orang tua setuju, dicentang per sesi)
+  // ----------------------------------------------------------------------
+  // Merekam stream kamera yang sama dengan WebGazer, dari awal fiksasi sampai akhir
+  // stimulus. Jeda tes ikut menjeda rekaman, jadi detik video sejajar dengan jam t_ms
+  // di CSV: t_ms = startMs + detik_video * 1000. Diunggah SETELAH CSV; gagal di sini
+  // tidak memengaruhi data gaze.
+  // ======================================================================
+  var VCFG = CFG.video || {};
+  var rec = null;
+  function videoWanted() { return !!(session && session.videoConsent) && typeof window.MediaRecorder === "function"; }
+  function stopTracks(stream) { if (stream) stream.getTracks().forEach(function (tr) { tr.stop(); }); }
+  function cameraStream() {
+    var feed = document.getElementById("webgazerVideoFeed");
+    var s = feed && feed.srcObject;
+    if (s && s.getVideoTracks && s.getVideoTracks().some(function (tr) { return tr.readyState === "live"; })) {
+      return Promise.resolve({ stream: s, own: false });
+    }
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) return Promise.reject(new Error("kamera tidak tersedia"));
+    return navigator.mediaDevices.getUserMedia({ video: { width: { ideal: 640 }, height: { ideal: 480 } }, audio: false })
+      .then(function (st) { return { stream: st, own: true }; });
+  }
+  function pickVideoMime() {
+    var c = ["video/webm;codecs=vp9", "video/webm;codecs=vp8", "video/webm", "video/mp4"];
+    for (var i = 0; i < c.length; i++) { try { if (MediaRecorder.isTypeSupported(c[i])) return c[i]; } catch (e) {} }
+    return "";
+  }
+  function discardVideo() {
+    if (!rec) return;
+    var r = rec;
+    rec = null;
+    r.discarded = true;
+    try { if (r.recorder && r.recorder.state !== "inactive") r.recorder.stop(); } catch (e) {}
+    stopTracks(r.ownStream);
+  }
+  function startVideoRecording() {
+    discardVideo();
+    if (!videoWanted()) return;
+    var r = { chunks: [], startMs: null, stopMs: null, mime: "", ownStream: null, blob: null, error: "",
+              discarded: false, uploaded: false };
+    r.done = new Promise(function (resolve) { r.resolve = resolve; });
+    rec = r;
+    cameraStream().then(function (cs) {
+      if (r.discarded || !testState.running) { if (cs.own) stopTracks(cs.stream); r.resolve(); return; }
+      if (cs.own) r.ownStream = cs.stream;
+      var mime = pickVideoMime();
+      var opts = { videoBitsPerSecond: (VCFG.kbps || 700) * 1000 };
+      if (mime) opts.mimeType = mime;
+      var m = new MediaRecorder(new MediaStream(cs.stream.getVideoTracks()), opts);
+      r.recorder = m;
+      r.mime = m.mimeType || mime || "video/webm";
+      m.onstart = function () { r.startMs = elapsedMs(); if (testState.paused) { try { m.pause(); } catch (e) {} } };
+      m.ondataavailable = function (e) { if (e.data && e.data.size) r.chunks.push(e.data); };
+      m.onerror = function (e) { r.error = (e && e.error && e.error.message) || "galat perekam video"; };
+      m.onstop = function () {
+        stopTracks(r.ownStream);
+        if (!r.discarded && r.chunks.length) r.blob = new Blob(r.chunks, { type: r.mime.split(";")[0] });
+        r.resolve();
+      };
+      m.start(1000);
+    }).catch(function (e) {
+      r.error = (e && e.message) || String(e);
+      r.resolve();
+      toast("Video webcam tidak bisa direkam: " + r.error);
+    });
+  }
+  function pauseVideoRecording(on) {
+    var m = rec && rec.recorder;
+    if (!m) return;
+    try { if (on && m.state === "recording") m.pause(); else if (!on && m.state === "paused") m.resume(); } catch (e) {}
+  }
+  function stopVideoRecording() {
+    if (!rec) return;
+    if (!rec.recorder) {   // kamera belum siap saat tes berhenti: tidak ada video
+      rec.discarded = true;
+      return;
+    }
+    rec.stopMs = elapsedMs();
+    try { if (rec.recorder.state !== "inactive") rec.recorder.stop(); } catch (e) {}
+  }
+  function uploadVideo() {
+    var r = rec;
+    if (!r) return Promise.resolve({ none: true });
+    return r.done.then(function () {
+      if (r.uploaded) return { ok: true };
+      if (!r.blob) return { failed: r.error || "tidak ada data video" };
+      var fd = new FormData();
+      var ext = r.blob.type === "video/mp4" ? "mp4" : "webm";
+      fd.append("video", r.blob, session.pid + "_sesi" + session.sessionNo + "_webcam." + ext);
+      if (r.startMs != null) fd.append("start_offset_ms", String(Math.round(r.startMs)));
+      if (r.startMs != null && r.stopMs != null) fd.append("duration_s", ((r.stopMs - r.startMs) / 1000).toFixed(2));
+      return api("POST", sessionUrl("video"), fd).then(function () { r.uploaded = true; return { ok: true }; });
+    });
+  }
+
   function startTest() {
     if (!geometryOk()) {
       showBlocker("Ukuran layar berbeda dari saat kalibrasi. Kembalikan ke layar penuh, atau ulangi kalibrasi.");
@@ -1335,6 +1433,7 @@
       gazer.resume();
       gazer.onGaze(onTestGaze);
     }
+    startVideoRecording();
     // Timer UI (durasi, progress, fps) terpisah dari arus gaze.
     testState.tick = setInterval(testTick, 100);
     runFixation(startIntro);
@@ -1523,6 +1622,7 @@
     if (gazer) gazer.pause();              // webgazer.pause()
     var v = activeVideo();
     if (v) { try { v.pause(); } catch (e) {} }
+    pauseVideoRecording(true);
     $("pauseTest").textContent = "▶ Lanjut";
     $("gazeDot").style.display = "none";
     toast("Tes dijeda");
@@ -1536,6 +1636,7 @@
     if (gazer) gazer.resume();             // webgazer.resume()
     var v = activeVideo();
     if (v) { try { v.play(); } catch (e) {} }
+    pauseVideoRecording(false);
     $("pauseTest").textContent = "⏸ Jeda";
     if (testState.dotVisible && testState.phase === "stimulus") $("gazeDot").style.display = "block";
     toast("Tes dilanjutkan");
@@ -1550,6 +1651,7 @@
       return;
     }
     var wasStimulus = testState.phase === "stimulus";
+    stopVideoRecording();   // sebelum running=false: jam t_ms akhir rekaman
     testState.running = false;
     testState.paused = false;
     if (testState.tick) { clearInterval(testState.tick); testState.tick = null; }
@@ -1785,6 +1887,9 @@
     lines.push("# stimulus_intro_detik," + (testState.introStartMs != null ? introElapsedSec().toFixed(2) : ""));
     lines.push("# stimulus_file," + (testState.stimFile || "placeholder"));
     lines.push("# stimulus_dicerminkan," + (testState.stimMirrored ? 1 : 0));
+    lines.push("# stimulus_mulai_ms," + (testState.stimStartMs != null ? Math.round(testState.stimStartMs) : ""));
+    lines.push("# video_webcam," + (rec && rec.recorder ? "direkam" : session && session.videoConsent ? "gagal" : "tanpa_persetujuan"));
+    lines.push("# video_webcam_mulai_ms," + (rec && rec.startMs != null ? Math.round(rec.startMs) : ""));
     lines.push("# stimulus_durasi_file_detik," + (mediaDuration($("stimVideo")) != null ? mediaDuration($("stimVideo")).toFixed(2) : ""));
     lines.push("# aoi_koordinat,relatif_panggung_video_px");
     lines.push("# panggung_lebar," + geo.stageW);
@@ -1869,7 +1974,7 @@
   }
   function uploadRecording() {
     if (!session || server.uploading) return;
-    if (server.uploaded) { window.location.href = session.urls.replay_flow; return; }
+    if (server.uploaded) { finishUpload(server.replayUrl || session.urls.replay_flow); return; }
     if (!gazeData.length) { toast("Belum ada data gaze"); return; }
     server.uploading = true;
     $("uploadState").className = "upload-state upload-state--busy";
@@ -1880,14 +1985,39 @@
     fd.append("csv", new Blob([csv], { type: "text/csv" }), csvFilename());
     api("POST", sessionUrl("upload"), fd).then(function (res) {
       server.uploaded = true;
-      $("uploadState").className = "upload-state upload-state--ok";
-      $("uploadState").textContent = "✓ Rekaman tersimpan di database. Membuka replay…";
-      setTimeout(function () { window.location.href = res.replay_url; }, 600);
+      server.replayUrl = res.replay_url;
+      finishUpload(res.replay_url);
     }).catch(function (err) {
       $("uploadState").className = "upload-state upload-state--fail";
       $("uploadState").textContent = "Gagal menyimpan ke server: " + err.message +
         ". Data masih ada di halaman ini; jangan tutup tab. Coba lagi, atau unduh CSV cadangan.";
       $("saveResult").hidden = false;
+    }).then(function () { server.uploading = false; });
+  }
+  // Setelah CSV tersimpan: unggah video webcam (bila ada), lalu buka replay. Video gagal
+  // tidak menahan alur: data gaze sudah aman, operator bisa coba lagi atau lanjut tanpa video.
+  function finishUpload(replayUrl) {
+    function go(msg, ms) {
+      $("uploadState").className = "upload-state upload-state--ok";
+      $("uploadState").textContent = msg;
+      setTimeout(function () { window.location.href = replayUrl; }, ms);
+    }
+    if (!rec || rec.uploaded) { go("✓ Rekaman tersimpan di database. Membuka replay…", 600); return; }
+    server.uploading = true;
+    $("saveResult").hidden = true;
+    $("skipVideo").hidden = true;
+    $("uploadState").className = "upload-state upload-state--busy";
+    $("uploadState").textContent = "✓ Data gaze tersimpan. Menyimpan video webcam…";
+    uploadVideo().then(function (res) {
+      if (res && res.failed) go("✓ Data gaze tersimpan. Video webcam tidak terekam (" + res.failed + "). Membuka replay…", 2500);
+      else go("✓ Data gaze dan video webcam tersimpan. Membuka replay…", 600);
+    }).catch(function (err) {
+      $("uploadState").className = "upload-state upload-state--fail";
+      $("uploadState").textContent = "✓ Data gaze tersimpan, tetapi video webcam gagal diunggah: " + err.message +
+        ". Jangan tutup tab: coba simpan lagi, atau lanjut tanpa video.";
+      $("saveResult").hidden = false;
+      $("skipVideo").hidden = false;
+      $("skipVideo").onclick = function () { window.location.href = replayUrl; };
     }).then(function () { server.uploading = false; });
   }
   $("saveResult").addEventListener("click", uploadRecording);

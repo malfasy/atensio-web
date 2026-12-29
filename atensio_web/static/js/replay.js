@@ -89,8 +89,11 @@
       else st.outside++;
     });
 
+    // Awal stimulus di jam t_ms (untuk sinkron video webcam). CSV lama: sampel stimulus pertama.
+    var stimStart = num(meta.stimulus_mulai_ms);
     return {
       meta: meta, samples: samples, W: W, H: H, social: social, geometric: geometric,
+      stimStartMs: isFinite(stimStart) ? stimStart : t0,
       duration: Math.max(samples[samples.length - 1].t, 0.1), stats: st
     };
   }
@@ -384,10 +387,35 @@
   // ---------------------------------------------------------------- UI
   var AOI_NAME = { social: "Sosial", geometric: "Geometris", outside: "Di luar AOI", missing: "Data hilang" };
 
+  // ---------- Video webcam anak (peneliti), sinkron dengan R.t ----------
+  // Detik ke-v video = t_ms (offsetMs + v*1000); detik replay R.t = t_ms (stimStartMs + R.t*1000).
+  var cam = { el: null, ready: false, offsetMs: 0 };
+  function loadWebcam(url, offsetMs) {
+    var v = $("rpCam");
+    if (!v || !url) return;
+    cam.el = v; cam.offsetMs = +offsetMs || 0; cam.ready = false;
+    v.onloadedmetadata = function () { cam.ready = true; syncCam(true); };
+    v.onerror = function () { cam.ready = false; showError("Video webcam tidak bisa diputar di browser ini."); };
+    v.src = url;
+  }
+  function syncCam(force) {
+    if (!cam.ready || !R.data) return;
+    var v = cam.el, tgt = (R.data.stimStartMs + R.t * 1000 - cam.offsetMs) / 1000;
+    var dur = isFinite(v.duration) ? v.duration : Infinity;
+    var inside = tgt >= 0 && tgt < dur;
+    if (force || !inside || Math.abs(v.currentTime - tgt) > 0.3) {
+      try { v.currentTime = Math.min(Math.max(tgt, 0), isFinite(dur) ? dur : tgt); } catch (e) {}
+    }
+    v.playbackRate = R.speed;
+    if (R.playing && inside && v.paused) { var pr = v.play(); if (pr && pr.catch) pr.catch(function () {}); }
+    else if ((!R.playing || !inside) && !v.paused) v.pause();
+  }
+
   function render() {
     if (!R.data) return;
     drawStage();
     drawChart();
+    syncCam(false);
     $("rpSeek").value = R.t;
     $("rpTime").textContent = fmtSec(R.t) + " / " + fmtSec(R.data.duration) + " s";
     var g = gazeAt(R.t);
@@ -425,6 +453,7 @@
     if (R.videoReady) { try { $("rpVideo").currentTime = R.t; } catch (e) {} }
     R.lastTs = performance.now();
     render();
+    syncCam(true);
   }
 
   function pill(label, value, sub) {
@@ -591,6 +620,6 @@
     new MutationObserver(relayout).observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
   }
 
-  window.AtensioReplay = { load: load, loadVideoUrl: loadVideoUrl, pause: pause, relayout: relayout, parseCsv: parseCsv, showError: showError };
+  window.AtensioReplay = { load: load, loadVideoUrl: loadVideoUrl, loadWebcam: loadWebcam, pause: pause, relayout: relayout, parseCsv: parseCsv, showError: showError };
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", init); else init();
 })();

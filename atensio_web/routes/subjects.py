@@ -10,7 +10,8 @@ from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session, load_only, selectinload
 
 from ..db import get_db
-from ..models import ScreeningSession, SessionRecording, Subject, SubjectDeletion, SubjectLabel, User
+from ..models import ScreeningSession, SessionRecording, SessionVideo, Subject, SubjectDeletion, SubjectLabel, User
+from ..video import remove_files
 from ..protocol import LABEL_BASES, LABELS
 from ..security import flash, researcher, verify_csrf
 from ..templating import render, url
@@ -67,14 +68,17 @@ async def subject_delete(code: str, request: Request, user: User = Depends(resea
     n_recordings = db.scalar(select(func.count(SessionRecording.id)).join(ScreeningSession).where(
         ScreeningSession.subject_id == sub.id)) or 0
     n_labels = db.scalar(select(func.count()).where(SubjectLabel.subject_id == sub.id)) or 0
+    videos = list(db.scalars(select(SessionVideo.filename).join(ScreeningSession).where(
+        ScreeningSession.subject_id == sub.id)))
     db.add(SubjectDeletion(subject_code=sub.code, n_sessions=n_sessions, n_recordings=n_recordings,
                            n_labels=n_labels, reason=reason, reason_note=note, deleted_by=user.id))
     # Hapus di tingkat database (ON DELETE CASCADE ke sesi, rekaman, sampel, hasil, label),
     # tanpa memuat CSV mentah ke memori.
     db.execute(delete(Subject).where(Subject.id == sub.id))
     db.commit()
+    remove_files(videos)   # file video webcam di VIDEO_DIR (barisnya ikut terhapus CASCADE)
     flash(request, "ok", f"Semua data {sub.code} dihapus ({n_sessions} sesi, {n_recordings} rekaman, "
-                         f"{n_labels} label). Catatan penghapusan disimpan.")
+                         f"{n_labels} label{f', {len(videos)} video' if videos else ''}). Catatan penghapusan disimpan.")
     return RedirectResponse(url(request, "subjects_index"), 303)
 
 

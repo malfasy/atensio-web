@@ -43,12 +43,12 @@ def age_group_label(key: str | None) -> str:
 
 
 # ---------------------------------------------------------------- stimulus
-# Satu video split-screen (format Jensen et al., 2021): intro penarik perhatian di
-# tengah layar, lalu sosial vs geometris berdampingan. Intro direkam (fase "intro")
+# Satu video 2 menit (masukan dr. Zain, 29 Des 2026): intro 10 dtk penarik perhatian di
+# tengah layar, lalu split-screen sosial vs geometris 110 dtk. Intro direkam (fase "intro")
 # tapi TIDAK ikut dihitung biomarker. Durasi di bawah hanya dipakai bila file video
 # belum ada (placeholder); bila ada, durasi file yang berlaku.
 STIMULUS_INTRO_S = 10
-STIMULUS_MAIN_S = 50
+STIMULUS_MAIN_S = 110
 STIMULUS_FILES = {"intro": "intro.mp4", "main": "utama.mp4", "main_right": "utama_sosial_kanan.mp4"}
 
 # Sisi sosial diseimbangkan antar anak (Pierce et al., 2011: 50% kiri, 50% kanan).

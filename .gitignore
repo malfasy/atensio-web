@@ -17,3 +17,6 @@ Thumbs.db
 # Video stimulus (besar, tidak di-commit)
 stimulus/*.mp4
 stimulus/*.webm
+
+# Rekaman video webcam anak (data pribadi, tidak di-commit)
+rekaman_video/

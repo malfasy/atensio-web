@@ -33,9 +33,12 @@ def calibrate(pg):
     pg.wait_for_function("!document.getElementById('calResult').hidden", timeout=10000)
 
 
-def run_session(pg, tag, full=False):
+def run_session(pg, tag, full=False, consent=True):
     pg.goto(BASE + "/screening")
-    pg.select_option("#psex", "P"); pg.fill("#page", "7"); pg.click("#submit1")
+    pg.select_option("#psex", "P"); pg.fill("#page", "7")
+    if consent:
+        pg.check("#pvideo")
+    pg.click("#submit1")
     pg.wait_for_selector("#subjectBadge:not([hidden])")
     badge = pg.inner_text("#subjectBadge")
     pg.click("#startCal"); pg.wait_for_selector("#calBeginPoints:not([hidden])", timeout=10000)
@@ -55,12 +58,12 @@ def run_session(pg, tag, full=False):
                  mirrored: v.classList.contains('is-mirrored'), src: v.getAttribute('src') }; }""")
     pg.screenshot(path=str(OUT / f"{tag}_stimulus.png"))
     if full:
-        pg.wait_for_selector("#postSkip:not([hidden])", timeout=60000)   # berhenti sendiri saat video selesai
+        pg.wait_for_selector("#postSkip:not([hidden])", timeout=140000)   # berhenti sendiri saat video selesai
     else:
         pg.click("#stopTest"); pg.wait_for_selector("#postSkip:not([hidden])")
     pg.click("#postSkip")
     pg.wait_for_selector("#next3:not([hidden])"); pg.click("#next3")
-    pg.wait_for_url("**/replay?alur=1", timeout=20000); pg.wait_for_selector("#rpBody:not([hidden])", timeout=10000)
+    pg.wait_for_url("**/replay?alur=1", timeout=60000); pg.wait_for_selector("#rpBody:not([hidden])", timeout=10000)
     pg.wait_for_timeout(1500)
     rp = pg.evaluate("""() => { const v = document.getElementById('rpVideo');
         return { hidden: v.hidden, mirrored: v.classList.contains('is-mirrored'), ready: v.readyState }; }""")
@@ -84,18 +87,37 @@ def run_session(pg, tag, full=False):
         "aoi_sosial_sisi", "aoi_sosial_xywh", "aoi_geometris_xywh", "stimulus_intro_file", "stimulus_intro_detik",
         "stimulus_file", "stimulus_dicerminkan", "stimulus_durasi_file_detik")))
     print(f"  hasil  : {side_row.strip()}")
+    print(f"  video  : {pg.inner_text('text=Video webcam >> xpath=..').strip()}")
+    return uuid
 
 
 with sync_playwright() as p:
-    b = p.chromium.launch(headless=True, args=["--autoplay-policy=no-user-gesture-required"],
+    b = p.chromium.launch(headless=True, args=["--autoplay-policy=no-user-gesture-required",
+                                               "--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream"],
                           **({"executable_path": sys.argv[2]} if len(sys.argv) > 2 else {}))
     ctx = b.new_context(viewport={"width": 1366, "height": 768})
     pg = new_page(ctx)
     pg.goto(BASE + "/login")
     pg.fill("#email", "operator@atensio.test"); pg.fill("#password", "atensio-demo"); pg.click("button[type=submit]")
     pg.wait_for_url("**/screening")
-    run_session(pg, "s1")
-    run_session(pg, "s2", full=True)
-    run_session(pg, "s3")
+    u1 = run_session(pg, "s1")
+    u2 = run_session(pg, "s2", full=True)
+    run_session(pg, "s3", consent=False)
+    # Peneliti: video webcam di replay, sinkron.
+    ctx2 = b.new_context(viewport={"width": 1366, "height": 900})
+    rp = new_page(ctx2)
+    rp.goto(BASE + "/login")
+    rp.fill("#email", "peneliti@atensio.test"); rp.fill("#password", "atensio-demo"); rp.click("button[type=submit]")
+    rp.wait_for_load_state()
+    rp.goto(BASE + f"/sesi/{u2}/replay")
+    rp.wait_for_selector("#rpBody:not([hidden])", timeout=10000)
+    rp.wait_for_function("document.getElementById('rpCam') && document.getElementById('rpCam').readyState >= 1", timeout=15000)
+    cam0 = rp.evaluate("() => { const v = document.getElementById('rpCam'); return { dur: v.duration, t: +v.currentTime.toFixed(2) }; }")
+    rp.click("#rpPlay"); rp.wait_for_timeout(3000); rp.click("#rpPlay")
+    st = rp.evaluate("""() => { const v = document.getElementById('rpCam');
+        const rt = parseFloat(document.getElementById('rpSeek').value);
+        return { replay_t: +rt.toFixed(2), cam_t: +v.currentTime.toFixed(2), paused: v.paused }; }""")
+    rp.screenshot(path=str(OUT / "peneliti_replay_webcam.png"), full_page=True)
+    print("[peneliti] webcam awal:", cam0, "setelah putar 3 dtk:", st)
     b.close()
 print("JS errors:", errors or "none")

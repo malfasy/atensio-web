@@ -162,8 +162,19 @@ Taruh file di folder `stimulus/` (atau folder lain lewat `STIMULUS_DIR`), lihat
 `stimulus/README.md`: `intro.mp4`, `utama.mp4` (sosial di kiri, 1920×1080), dan opsional
 `utama_sosial_kanan.mp4`. Tanpa versi kanan, `utama.mp4` dicerminkan untuk sesi sosial-kanan,
 jadi klip sosial sebaiknya tanpa teks/logo. Tanpa file sama sekali, slot tampil sebagai
-placeholder (10 + 50 detik). File video tidak ikut di-commit; di server, unggah ke
+placeholder (10 + 110 detik). File video tidak ikut di-commit; di server, unggah ke
 `STIMULUS_DIR`. Kode pembuat intro dan sisi geometris ada di `tools/stimulus/`.
+
+## Rekaman video webcam
+
+Bila operator mencentang **"Orang tua/wali setuju anak direkam video"** di tahap 1, webcam
+anak direkam dari fiksasi sampai akhir stimulus (jeda tes ikut menjeda rekaman), lalu
+diunggah setelah CSV. Tanpa centang, tidak ada yang direkam. File disimpan di `VIDEO_DIR`
+(default `rekaman_video/`, tidak di-commit, tidak pernah disajikan sebagai file statis) dan
+metadatanya di tabel `session_videos`. Hanya peneliti yang bisa memutarnya, di halaman replay
+(sinkron dengan titik gaze) atau penuh lewat `/sesi/<uuid>/video`. Menghapus subjek ikut
+menghapus filenya. Ukuran ±1 MB per 10 detik (WebM ±700 kbps); batas `MAX_VIDEO_MB`.
+Di server cloud, `VIDEO_DIR` harus berada di disk yang persisten (bukan disk sementara).
 
 ## Format CSV (format_versi 2)
 
