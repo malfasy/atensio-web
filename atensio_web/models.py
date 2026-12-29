@@ -136,6 +136,10 @@ class ScreeningSession(TimestampMixin, Base):
     stage_height_px: Mapped[float | None] = mapped_column(Float)
     aoi_social: Mapped[dict | None] = mapped_column(Json)
     aoi_geometric: Mapped[dict | None] = mapped_column(Json)
+    # Sisi AOI sosial di layar (kiri/kanan), diseimbangkan antar sesi oleh server.
+    social_side: Mapped[str | None] = mapped_column(String(10))
+    # Orang tua/wali setuju anak direkam video webcam selama tes (dicentang operator).
+    video_consent: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0")
     n_samples: Mapped[int | None] = mapped_column(Integer)
     n_stimulus_samples: Mapped[int | None] = mapped_column(Integer)
     stimulus_duration_s: Mapped[float | None] = mapped_column(Float)
@@ -152,6 +156,8 @@ class ScreeningSession(TimestampMixin, Base):
     operator: Mapped[User | None] = relationship(foreign_keys=[operator_id])
     site: Mapped[Site | None] = relationship()
     recording: Mapped["SessionRecording | None"] = relationship(
+        back_populates="session", cascade="all, delete-orphan", uselist=False)
+    video: Mapped["SessionVideo | None"] = relationship(
         back_populates="session", cascade="all, delete-orphan", uselist=False)
     results: Mapped[list["BiomarkerResult"]] = relationship(
         back_populates="session", cascade="all, delete-orphan", order_by="BiomarkerResult.id")
@@ -202,6 +208,24 @@ class SessionRecording(TimestampMixin, Base):
     bytes: Mapped[int] = mapped_column(Integer)
     csv: Mapped[str] = mapped_column(Text)
     session: Mapped[ScreeningSession] = relationship(back_populates="recording")
+
+
+class SessionVideo(TimestampMixin, Base):
+    """Rekaman video webcam anak selama tes (fiksasi s.d. akhir stimulus), untuk melihat
+    perilaku. File di VIDEO_DIR (terlalu besar untuk database); di sini metadatanya.
+    Sinkron dengan CSV: detik ke-v video = t_ms (start_offset_ms + v*1000). Jeda tes ikut
+    menjeda rekaman, jadi jam video sama dengan jam t_ms."""
+    __tablename__ = "session_videos"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    screening_session_id: Mapped[int] = mapped_column(
+        ForeignKey("screening_sessions.id", ondelete="CASCADE"), unique=True)
+    filename: Mapped[str] = mapped_column(String(255))     # nama file di VIDEO_DIR
+    mime: Mapped[str] = mapped_column(String(80))
+    bytes: Mapped[int] = mapped_column(Integer)
+    sha256: Mapped[str] = mapped_column(String(64))
+    start_offset_ms: Mapped[float | None] = mapped_column(Float)
+    duration_s: Mapped[float | None] = mapped_column(Float)
+    session: Mapped[ScreeningSession] = relationship(back_populates="video")
 
 
 class GazeSample(Base):

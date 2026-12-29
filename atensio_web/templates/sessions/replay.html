@@ -42,6 +42,13 @@
         </div>
       </div>
     </div>
+    {% if researcher and s.video %}
+    <div class="card card--pad replay-panel replay-cam">
+      <div class="replay-panel__title">Video webcam anak (bergerak bersama replay, dicerminkan: kiri gambar = kiri layar)</div>
+      <video id="rpCam" muted playsinline preload="auto"></video>
+      <p class="replay-hint">Hanya terlihat oleh peneliti. Bagian sebelum stimulus (fiksasi dan intro) ada di <a href="{{ url('session_video', uuid=s.uuid) }}" target="_blank" rel="noopener">video penuh</a>.</p>
+    </div>
+    {% endif %}
     <div class="card replay-controls">
       <button type="button" class="btn btn--primary" id="rpPlay">▶ Putar</button>
       <input type="range" id="rpSeek" min="0" max="1" step="0.01" value="0" aria-label="Posisi waktu">

@@ -21,7 +21,9 @@ from ..models import BiomarkerResult, ScreeningSession, Subject, User
 from ..protocol import biomarker_rows
 from ..security import current_user, flash, researcher, verify_csrf
 from ..services import extract_session
+from ..stimulus import main_video_for
 from ..templating import TZ, render, url
+from ..video import video_path
 from .common import authorize_view, load_session, require, scope_sessions
 
 router = APIRouter()
@@ -87,7 +89,11 @@ def session_replay(uuid: str, request: Request, alur: int = 0, user: User = Depe
     require(s.is_recorded, 404, "Sesi ini belum punya rekaman.")
     result = s.current_result if user.is_researcher else None
     replay_cfg = {"csvUrl": url(request, "session_csv", uuid=s.uuid), "label": f"sesi ke-{s.session_no}",
-                  "fixations": result.fixations if result else []}
+                  "fixations": result.fixations if result else [], "video": main_video_for(s.social_side)}
+    if user.is_researcher and s.video is not None:
+        # Video webcam anak hanya untuk peneliti (data pribadi), diputar sinkron dengan replay.
+        replay_cfg["webcam"] = {"url": url(request, "session_video", uuid=s.uuid),
+                                "offsetMs": s.video.start_offset_ms or 0}
     # </script> aman: escape '<' di JSON yang ditanam di <script>.
     replay_json = json.dumps(replay_cfg).replace("<", "\\u003c")
     return render(request, "sessions/replay.html", {
@@ -122,6 +128,20 @@ def session_csv(uuid: str, download: int = 0, user: User = Depends(current_user)
     return Response(rec.csv, media_type="text/csv; charset=utf-8", headers={
         "Content-Disposition": f'{"attachment" if download else "inline"}; filename="{name}"',
         "X-Content-SHA256": rec.sha256, "Cache-Control": "private, no-store"})
+
+
+@router.get("/sesi/{uuid}/video", name="session_video")
+def session_video(uuid: str, download: int = 0, user: User = Depends(researcher), db: Session = Depends(get_db)):
+    """Video webcam anak selama tes. Hanya peneliti; mendukung Range (bisa di-seek)."""
+    s = load_session(db, uuid)
+    v = s.video
+    require(v is not None, 404, "Sesi ini tidak punya rekaman video.")
+    path = video_path(v)
+    require(path.is_file(), 404, "File video tidak ditemukan di server (VIDEO_DIR).")
+    name = f"{s.subject.code}_sesi{s.session_no}_webcam.{path.suffix.lstrip('.')}"
+    return FileResponse(path, media_type=v.mime, filename=name,
+                        content_disposition_type="attachment" if download else "inline",
+                        headers={"Cache-Control": "private, no-store"})
 
 
 @router.post("/sesi/{uuid}/ekstraksi", name="session_extract", dependencies=[Depends(verify_csrf)])

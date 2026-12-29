@@ -165,3 +165,13 @@ body.et-session .hud-text { max-height: var(--hud-h); overflow: hidden; }
 .danger-card { border-color: color-mix(in srgb, var(--crit) 45%, var(--border)); }
 .export-card .tool-row { display: flex; gap: 8px; flex-wrap: wrap; }
 .export-card .card-sub { margin-bottom: 0; }
+/* Video stimulus: mengisi panggung 16:9 tanpa terpotong; versi sosial-kanan bisa dicerminkan. */
+.stim-video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; background: var(--stage-bg); z-index: 1; pointer-events: none; }
+.stim-video[hidden] { display: none; }
+video.is-mirrored { transform: scaleX(-1); }
+
+/* Persetujuan rekam video (tahap 1) & video webcam di replay (peneliti) */
+.consent-check { display: flex; align-items: center; gap: 8px; font-weight: 500; cursor: pointer; }
+.consent-check input { width: 18px; height: 18px; accent-color: var(--sage-deep); }
+.replay-cam { margin-top: 16px; }
+.replay-cam video { display: block; width: 100%; max-width: 480px; border-radius: 10px; background: #000; transform: scaleX(-1); }
